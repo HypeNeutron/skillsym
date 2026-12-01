@@ -21,7 +21,7 @@ without copying files around.
 - **No telemetry, no background network calls.** `status`, `check` and `sync` stay 100% offline; `git` contacts a
   remote only when you explicitly pass one to `add` or run `update`.
 
-> Status: **0.1.0**, the command line tool. See the [Roadmap](#roadmap) for what may come next.
+> Status: **0.2.0**, the command line tool. See the [Roadmap](#roadmap) for what may come next.
 
 ## Requirements
 
