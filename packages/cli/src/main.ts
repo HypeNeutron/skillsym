@@ -1560,6 +1560,8 @@ const STATUS_HINT: Record<StatusReport["entries"][number]["status"], string> = {
 const STATUS_ORDER = ["synced", "covered", "missing", "dangling", "replaced", "blocked", "orphaned", "duplicate", "source-missing", "unmanaged", "unregistered"];
 
 function entryHint(e: StatusReport["entries"][number]): string {
+  // A ghost: the hub folder itself is gone, so there is nothing for `sync` to re-link.
+  if (e.status === "dangling" && e.hubMissing) return "the skill's hub folder was deleted; restore it, or run `skillsym remove <skill>`";
   let hint = STATUS_HINT[e.status];
   if (e.delivery === "skills-json") {
     if (e.status === "missing") {

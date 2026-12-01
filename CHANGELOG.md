@@ -6,7 +6,7 @@
 - **`agy` is short for `antigravity`** wherever `-a` takes agent ids; manifests and output keep `antigravity`. Every `-a` help line now lists the built-in ids.
 
 ### Fixed
-- **Ghost skills** (registered, but the hub folder was deleted outside skillsym): `status`/`check` reported them as synced for `antigravity` (skills-json); they are now `dangling` and `check` exits 1. `list` marks them `(missing)` (`missing: true` in `--json`), and `open` explains the folder is missing instead of opening another folder (Windows opened Documents). `skillsym remove <name>` cleans them up.
+- **Ghost skills** (registered, but the hub folder was deleted outside skillsym): `status`/`check` reported them as synced for `antigravity` (skills-json); they are now `dangling` (with advice to restore the folder or `skillsym remove` the skill, not to `sync`) and `check` exits 1. `list` marks them `(missing)` (`missing: true` in `--json`), and `open` explains the folder is missing instead of opening another folder (Windows opened Documents). `skillsym remove <name>` cleans them up.
 - `watch` no longer leaves a signal listener behind when it stops.
 
 ## 0.2.0 — 2026-12-01

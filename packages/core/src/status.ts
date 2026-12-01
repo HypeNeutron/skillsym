@@ -59,6 +59,8 @@ export interface StatusEntry {
   coveredBy?: { dir: string; agents: string[] };
   /** Delivery mechanism for this entry (omitted or "link" for directory links). */
   delivery?: DeliveryMode;
+  /** For "dangling": the skill's own hub folder is gone, so `sync` cannot re-link it (a "ghost"). */
+  hubMissing?: boolean;
 }
 
 /** A skill folder in an agent's skills folder that skillsym does not manage. */
@@ -227,7 +229,7 @@ async function classify(
     const linkTarget = (await readLinkTarget(linkPath))!;
     const targetExists = await isDirectory(linkTarget);
     if (samePath(linkTarget, target)) {
-      return { ...base, status: targetExists ? "synced" : "dangling", linkTarget };
+      return targetExists ? { ...base, status: "synced", linkTarget } : { ...base, status: "dangling", linkTarget, hubMissing: true };
     }
     if (owned && samePath(linkTarget, owned.target)) {
       // Still our link, aimed at where the hub skill used to be (e.g. after SKILLSYM_HOME moved).
@@ -440,6 +442,7 @@ async function scanSkillsJsonAgents(
           status: "dangling",
           owned: Boolean(owned?.skills.includes(name)),
           delivery: "skills-json",
+          hubMissing: true,
         });
         continue;
       }

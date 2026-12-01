@@ -55,6 +55,12 @@ describe("ghost skills (manifest entry, hub folder deleted)", () => {
     expect((await statusOf("ghost", "claude")).entry?.status).toBe("dangling");
   });
 
+  it("marks dangling entries whose hub folder is gone with hubMissing, for both delivery kinds", async () => {
+    expect((await statusOf("ghost", "antigravity")).entry?.hubMissing).toBe(true);
+    expect((await statusOf("ghost", "claude")).entry?.hubMissing).toBe(true);
+    expect((await statusOf("alive", "claude")).entry?.hubMissing).toBeUndefined();
+  });
+
   it("listSkills flags missing: true only for the ghost", async () => {
     const skills = await listSkills(hub);
     expect(skills.find((s) => s.name === "ghost")?.missing).toBe(true);
