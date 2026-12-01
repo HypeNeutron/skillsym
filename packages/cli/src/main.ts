@@ -170,7 +170,7 @@ Commands:
   migrate [--dry-run]           Migrate legacy Antigravity config/links to built-in antigravity skills-json delivery
 
 Options:
-  -a, --agent <ids>  Agents: claude, codex, cursor, gemini, antigravity, universal; comma-separated or repeated; '*' = all installed
+  -a, --agent <ids>  Agents: claude, codex, cursor, gemini, antigravity (agy = antigravity), universal; comma-separated or repeated; '*' = all installed
   -s, --skill <name> Skill names (alternative to positional names); '*' = all skills in the hub
                      Names in assign, remove, eject and import may be patterns: 'gcp-*', 'skill-?'
   --only <states>    status, check: only these statuses, comma-separated (synced, covered, missing, ...)
