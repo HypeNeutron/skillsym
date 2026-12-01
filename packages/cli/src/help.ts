@@ -16,6 +16,7 @@ hub for \`skillsym update\`.
 
 Options:
   -a, --agent <ids>  Also link it into these agents; '*' = every installed agent
+                     ids: claude, codex, cursor, gemini, antigravity (agy), universal
   -s, --skill <name> Only add matching skill(s) from a repository or library (supports '*', '?')
   --all              Same as -a '*'
   --link             Link the hub to your library (or remote cache) instead of copying, so it stays the source of truth
@@ -37,6 +38,7 @@ agent's folder gets no second link.
 
 Options:
   -a, --agent <ids>  Agents, comma-separated or repeated; '*' = every installed agent
+                     ids: claude, codex, cursor, gemini, antigravity (agy), universal
   -s, --skill <name> Skill names, instead of listing them first; '*' = every skill in the hub
   --all              Every skill; to every installed agent, unless -a names some
   -y, --yes          Accepted; assign never asks
@@ -56,6 +58,7 @@ List the skills in the hub, their agents, and where linked skills come from.
 
 Options:
   -a, --agent <ids>  Only skills assigned to these agents
+                     ids: claude, codex, cursor, gemini, antigravity (agy), universal
 
 Examples:
   skillsym list
@@ -77,6 +80,7 @@ Options:
   --all              Also list links that are fine, every unmanaged skill, and your libraries
   --only <states>    Only these statuses, comma-separated
   -a, --agent <ids>  Only these agents
+                     ids: claude, codex, cursor, gemini, antigravity (agy), universal
   -s, --skill <name> Skill names, instead of listing them first
 
 Names may be patterns: * means any characters, ? one. Keep the quotes.
@@ -108,6 +112,7 @@ Options:
   --all              Also list links that are fine, and the name of every unmanaged skill
   --only <states>    Only these statuses, comma-separated (skillsym status -h lists them)
   -a, --agent <ids>  Only these agents
+                     ids: claude, codex, cursor, gemini, antigravity (agy), universal
   -s, --skill <name> Skill names, instead of listing them first
 
 Examples:
@@ -125,6 +130,7 @@ get it; with -y or without a terminal it only reports the folder and exits 1.
 
 Options:
   -a, --agent <ids>  Only these agents
+                     ids: claude, codex, cursor, gemini, antigravity (agy), universal
   -s, --skill <name> Skill names, instead of listing them first
   -dr, --dry-run     Show what would change; change nothing
   -y, --yes          Never ask: conflicts and new hub skills are reported and left alone
@@ -164,6 +170,7 @@ merge by themselves. For copies that differ you choose: keep one, keep both, or 
 
 Options:
   -a, --agent <ids>  Only copies in these agents' folders; other agents' copies are not compared or touched
+                     ids: claude, codex, cursor, gemini, antigravity (agy), universal
   -s, --skill <name> Skill names, instead of listing them first
   -dr, --dry-run     Show what would change; change nothing
   -y, --yes          Never ask: copies that differ are reported and left alone
@@ -188,6 +195,7 @@ To leave an agent a real copy instead, use skillsym eject.
 
 Options:
   -a, --agent <ids>  Only unassign these agents
+                     ids: claude, codex, cursor, gemini, antigravity (agy), universal
   -s, --skill <name> Skill names, instead of listing them first; '*' = every skill in the hub
   --all              Every skill in the hub (same as -s '*')
   -dr, --dry-run     Show what would change; change nothing
@@ -210,6 +218,7 @@ copy in backups.
 
 Options:
   -a, --agent <ids>  Only these agents' links
+                     ids: claude, codex, cursor, gemini, antigravity (agy), universal
   -s, --skill <name> Skill names, instead of listing them first
   -dr, --dry-run     Show what would change; change nothing
   -y, --yes          Do not ask first
@@ -284,6 +293,7 @@ Press Ctrl+C to stop. To start it at login, see the README.
 
 Options:
   -a, --agent <ids>  Link new skills to these agents (and only sync these); '*' = every installed agent
+                     ids: claude, codex, cursor, gemini, antigravity (agy), universal
 
 watch takes no --dry-run, --json or -y.
 

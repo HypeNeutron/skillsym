@@ -11,6 +11,7 @@ import {
   planLinkGroups,
   readLinkTarget,
   readManifest,
+  resolveAgents,
   removeSkills,
   scanStatus,
   SkillsymError,
@@ -204,5 +205,29 @@ describe("custom agent profiles from config.json", () => {
     const err = await loadProfiles(hub, userHome).catch((e: unknown) => e);
     expect(err).toBeInstanceOf(SkillsymError);
     expect((err as SkillsymError).code).toBe("CONFIG_INVALID");
+  });
+});
+
+describe("agy alias", () => {
+  it("resolveAgents maps agy to the antigravity profile, once, even with antigravity listed too", async () => {
+    expect((await resolveAgents(["agy"], profiles)).map((a) => a.id)).toEqual(["antigravity"]);
+    expect((await resolveAgents(["claude,agy", "antigravity"], profiles)).map((a) => a.id)).toEqual(["claude", "antigravity"]);
+  });
+
+  it("a custom agent literally named agy wins over the alias", async () => {
+    const custom: AgentProfile = { ...profiles.find((p) => p.id === "claude")!, id: "agy" };
+    expect((await resolveAgents(["agy"], [...profiles, custom])).map((a) => a.id)).toEqual(["agy"]);
+  });
+
+  it("assign with agy records the canonical id", async () => {
+    await assign(["agy"]);
+    expect((await readManifest(hub.manifestPath)).skills.coding!.agents).toEqual(["antigravity"]);
+  });
+
+  it("the unknown-agent error still lists known ids and mentions the alias", async () => {
+    const err = (await resolveAgents(["nope"], profiles).catch((e: unknown) => e)) as SkillsymError;
+    expect(err.code).toBe("UNKNOWN_AGENT");
+    expect(err.message).toContain("claude, codex");
+    expect(err.message).toContain("(agy = antigravity)");
   });
 });

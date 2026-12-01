@@ -153,6 +153,9 @@ export async function isAgentInstalled(agent: AgentProfile): Promise<boolean> {
   return agent.detectDir === undefined || (await isDirectory(agent.detectDir));
 }
 
+/** Short names accepted for a built-in agent id; the canonical id is what gets stored and printed. */
+const AGENT_ALIASES: Record<string, string> = { agy: "antigravity" };
+
 /**
  * Turn user-supplied agent ids (possibly comma-separated, or "*" for every installed agent)
  * into profiles. Unknown ids are an error so a typo never silently does nothing.
@@ -166,9 +169,10 @@ export async function resolveAgents(requested: string[], agents: AgentProfile[])
   }
   const result: AgentProfile[] = [];
   for (const id of ids) {
-    const agent = agents.find((a) => a.id === id);
+    // An agent literally named like an alias (a custom one in config.json) wins over the alias.
+    const agent = agents.find((a) => a.id === id) ?? agents.find((a) => a.id === AGENT_ALIASES[id]);
     if (!agent) {
-      throw new SkillsymError("UNKNOWN_AGENT", `Unknown agent "${id}". Known agents: ${agents.map((a) => a.id).join(", ")}.`, {
+      throw new SkillsymError("UNKNOWN_AGENT", `Unknown agent "${id}". Known agents: ${agents.map((a) => a.id).join(", ")} (agy = antigravity).`, {
         agent: id,
         known: agents.map((a) => a.id),
       });

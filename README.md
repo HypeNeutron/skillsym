@@ -163,7 +163,7 @@ Tested in Windows PowerShell 5.1 and in bash. The zsh script has not been tried 
 | `codex` | `~/.agents/skills` | Also reads `~/.codex/skills`; `import` moves skills found there into the hub and links them from `~/.agents/skills`. Rejects a `SKILL.md` that starts with a UTF-8 BOM; skillsym warns about those. |
 | `cursor` | `~/.cursor/skills` | Also reads `~/.claude/skills`, `~/.codex/skills` and `~/.agents/skills`, so it is usually *covered* by another agent's link. Reloads skills only when restarted. |
 | `gemini` | `~/.gemini/skills` | Gemini CLI (`@google/gemini-cli`). Also reads `~/.agents/skills`; detected when `~/.gemini/skills` exists. |
-| `antigravity` | `~/.gemini/config/skills.json` | Uses `skills-json` delivery (`inherits` → `<hub>/antigravity-skills.json`) so hub and `--link` skills load without junctions; `eject` copies real folders to `~/.gemini/config/skills`. |
+| `antigravity` | `~/.gemini/config/skills.json` | Also accepted as `agy`. Uses `skills-json` delivery (`inherits` → `<hub>/antigravity-skills.json`) so hub and `--link` skills load without junctions; `eject` copies real folders to `~/.gemini/config/skills`. |
 | `universal` | `~/.agents/skills` | The shared folder several agents read. |
 
 Use `-a '*'` for every agent installed on this machine. `skillsym config` shows every agent and its folder.
@@ -247,7 +247,7 @@ Options:
 
 | Option | Meaning |
 |---|---|
-| `-a, --agent <ids>` | Agent ids, comma-separated or repeated; `'*'` = every installed agent. |
+| `-a, --agent <ids>` | Agent ids (`claude`, `codex`, `cursor`, `gemini`, `antigravity`, `universal`; `agy` is short for `antigravity`), comma-separated or repeated; `'*'` = every installed agent. |
 | `-s, --skill <name>` | Skill names (instead of positional names, or to filter `add`); `'*'` = every skill in the hub. |
 | `--all` | `assign`: every skill, to every installed agent unless `-a` names some. `add`: every installed agent. `remove`, `update`: every skill. `status`, `check`: list every link. |
 | `-dr, --dry-run` | Show what would change; change nothing. |

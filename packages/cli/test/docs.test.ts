@@ -79,6 +79,27 @@ describe("each command's help", () => {
   });
 });
 
+describe("agent ids in help", () => {
+  it("every -a, --agent line names the built-in ids and agy", () => {
+    let lines = 0;
+    for (const text of [HELP, ...Object.values(COMMAND_HELP)]) {
+      const rows = text.split("\n");
+      rows.forEach((row, i) => {
+        if (!row.includes("-a, --agent")) return;
+        lines++;
+        const block = rows.slice(i, i + 4).join(" ");
+        for (const id of ["claude", "codex", "cursor", "gemini", "antigravity", "universal", "agy"]) expect(block, row).toContain(id);
+      });
+    }
+    expect(lines).toBeGreaterThan(5);
+  });
+
+  it("the README options table and agents table mention agy", () => {
+    expect(README).toMatch(/-a, --agent <ids>[^\n]*agy/);
+    expect(README).toMatch(/`antigravity`[^\n]*`agy`/);
+  });
+});
+
 describe("README matches the real CLI", () => {
   it("ssym is the same program as skillsym", () => {
     const { bin } = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
