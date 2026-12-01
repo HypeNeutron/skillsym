@@ -730,6 +730,13 @@ async function run(argv: string[], io: Io, json: boolean): Promise<ExitCode> {
       if (!skill) throw new SkillsymError("SKILL_NOT_IN_HUB", `No skill named "${rest[0]}" in the hub.`, { skill: rest[0] });
       // A --link skill is edited where it really lives: in the library.
       const folder = skill.mode === "source-link" && skill.source ? skill.source : skill.path;
+      if (!(await isDirectory(folder))) {
+        throw new SkillsymError(
+          "SKILL_NOT_FOUND_AT_PATH",
+          `skill "${skill.name}" is registered but its folder ${folder} is missing. Restore it, or run: skillsym remove ${skill.name}`,
+          { skill: skill.name, path: folder },
+        );
+      }
       if (json) io.stdout(JSON.stringify({ skill: skill.name, path: folder }));
       else io.stdout(folder);
       // Printing only without a terminal, so scripts can use the path.
@@ -1465,7 +1472,7 @@ function formatList(skills: SkillInfo[], indent = "", libraries: string[] = []):
     if (!notes.includes(note)) notes.push(note);
     return `[${notes.indexOf(note) + 1}]`;
   };
-  const lines = skills.map((s) => `${indent}${s.name.padEnd(width)}  ${agentsOf(s).padEnd(agentWidth)}  ${mark(s)}`.trimEnd());
+  const lines = skills.map((s) => `${indent}${s.name.padEnd(width)}  ${agentsOf(s).padEnd(agentWidth)}  ${mark(s)}${s.missing ? " (missing)" : ""}`.trimEnd());
   if (notes.length) lines.push("", ...notes.map((note, i) => `${indent}[${i + 1}] ${note}`));
   return lines.join("\n");
 }
