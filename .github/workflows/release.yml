@@ -23,6 +23,7 @@ concurrency:
 
 jobs:
   publish:
+    environment: npm-publish
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
