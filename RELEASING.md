@@ -20,7 +20,24 @@ Steps marked **(maintainer)** publish something or need an account; do them your
    version. `pnpm pack` turns the `workspace:*` dependency into the exact version, and `prepack` copies `LICENSE`
    (and the README for the CLI) into each package.
 
-## Publish
+## Publish (automated)
+
+The [Release workflow](.github/workflows/release.yml) publishes on a version tag. It checks that the tag matches
+both package versions and has a `CHANGELOG.md` section, runs typecheck and tests, packs both packages, then
+publishes `@skillsym/core` and `skillsym` with provenance. A version already on npm is skipped, so a rerun is safe.
+
+1. **(maintainer)** The first time only, on npmjs.com, for **each** of `@skillsym/core` and `skillsym`: Settings →
+   Trusted publishing → GitHub Actions, with owner `HypeNeutron`, repository `skillsym`, workflow `release.yml`.
+   No npm token goes into GitHub.
+2. Bump both `package.json` versions, rename `## Unreleased` in `CHANGELOG.md` to `## <version> — <date>`, commit
+   to `main` and wait for CI to pass.
+3. **(maintainer)** `git tag v<version> && git push origin v<version>`. Watch the Release run in the Actions tab.
+4. Check from a clean folder: `npx skillsym@<version> --version` on Windows, macOS and Linux.
+
+To try the workflow without publishing, run it from the Actions tab (Run workflow) with **dry run** ticked: it
+builds, tests and uploads the two `.tgz` files as an artifact.
+
+## Publish (by hand, fallback)
 
 4. **(maintainer)** The first time only:
    - make the GitHub repository public (the README links to its issues);
