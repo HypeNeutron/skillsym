@@ -64,6 +64,7 @@ jobs:
           name: packages
           path: .release/*.tgz
           if-no-files-found: error
+          include-hidden-files: true # .release starts with a dot; upload-artifact skips hidden paths by default
 
   publish:
     needs: build
