@@ -1,0 +1,81 @@
+name: Release
+
+# Publishes @skillsym/core, then skillsym, to npm when a version tag (v1.2.3) is pushed.
+# Auth is npm trusted publishing (OIDC): no npm token is stored in GitHub. Each package must list
+# this repository and workflow file as a trusted publisher on npmjs.com (see RELEASING.md).
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Build, test and pack only; publish nothing"
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+  id-token: write # OIDC token for npm trusted publishing and provenance
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24 # npm 11.5+ is needed for trusted publishing
+          cache: pnpm
+          registry-url: https://registry.npmjs.org
+
+      - name: Check the tag matches both package versions
+        if: github.ref_type == 'tag'
+        run: |
+          tag="${GITHUB_REF_NAME#v}"
+          core=$(node -p "require('./packages/core/package.json').version")
+          cli=$(node -p "require('./packages/cli/package.json').version")
+          echo "tag=$tag core=$core cli=$cli"
+          if [ "$tag" != "$core" ] || [ "$tag" != "$cli" ]; then
+            echo "::error::Tag v$tag does not match packages/core ($core) and packages/cli ($cli)."
+            exit 1
+          fi
+          if ! grep -q "^## .*$tag" CHANGELOG.md; then
+            echo "::error::CHANGELOG.md has no section for $tag."
+            exit 1
+          fi
+
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm typecheck
+      - run: pnpm test
+
+      # pnpm pack turns workspace:* into the exact version and runs prepack (LICENSE, README).
+      - name: Pack
+        run: |
+          mkdir -p .release
+          (cd packages/core && pnpm pack --pack-destination ../../.release)
+          (cd packages/cli && pnpm pack --pack-destination ../../.release)
+          ls -l .release
+
+      - name: Publish to npm (core first; skips a version that is already published)
+        if: github.ref_type == 'tag' || inputs.dry_run == false
+        run: |
+          for pkg in core cli; do
+            name=$(node -p "require('./packages/$pkg/package.json').name")
+            version=$(node -p "require('./packages/$pkg/package.json').version")
+            if npm view "$name@$version" version >/dev/null 2>&1; then
+              echo "$name@$version is already on npm; skipping."
+              continue
+            fi
+            tarball=$(ls .release/*.tgz | grep -E "/$(echo "$name" | sed 's#@##; s#/#-#')-$version\.tgz$")
+            npm publish "$tarball" --access public --provenance
+          done
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: packages
+          path: .release/*.tgz
