@@ -26,16 +26,23 @@ The [Release workflow](.github/workflows/release.yml) publishes on a version tag
 both package versions and has a `CHANGELOG.md` section, runs typecheck and tests, packs both packages, then
 publishes `@skillsym/core` and `skillsym` with provenance. A version already on npm is skipped, so a rerun is safe.
 
-1. **(maintainer)** The first time only, on npmjs.com, for **each** of `@skillsym/core` and `skillsym`: Settings →
-   Trusted publishing → GitHub Actions, with owner `HypeNeutron`, repository `skillsym`, workflow `release.yml`.
-   No npm token goes into GitHub.
+It has two jobs: `build` (checks, tests, packs; no environment) and `publish`, which runs only for a `v*` tag, in
+the `npm-publish` environment, and publishes the tarballs `build` made.
+
+1. **(maintainer)** The first time only:
+   - GitHub → Settings → Environments → `npm-publish`: add yourself as required reviewer (leave "Prevent
+     self-review" off), and limit deployment branches and tags to the tag rule `v*`.
+   - npmjs.com, for **each** of `@skillsym/core` and `skillsym`: Settings → Trusted publishing → GitHub Actions,
+     with owner `HypeNeutron`, repository `skillsym`, workflow `release.yml`, environment `npm-publish`.
+     No npm token goes into GitHub.
 2. Bump both `package.json` versions, rename `## Unreleased` in `CHANGELOG.md` to `## <version> — <date>`, commit
    to `main` and wait for CI to pass.
-3. **(maintainer)** `git tag v<version> && git push origin v<version>`. Watch the Release run in the Actions tab.
+3. **(maintainer)** `git tag v<version> && git push origin v<version>`. In the Release run, once `build` passes,
+   click **Review deployments → Approve** to let `publish` run.
 4. Check from a clean folder: `npx skillsym@<version> --version` on Windows, macOS and Linux.
 
-To try the workflow without publishing, run it from the Actions tab (Run workflow) with **dry run** ticked: it
-builds, tests and uploads the two `.tgz` files as an artifact.
+To try the workflow without publishing, run it from the Actions tab (Run workflow) on any branch: only `build`
+runs; it tests and uploads the two `.tgz` files as an artifact. Publishing only ever happens from a tag.
 
 ## Publish (by hand, fallback)
 

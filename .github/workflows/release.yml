@@ -2,37 +2,34 @@ name: Release
 
 # Publishes @skillsym/core, then skillsym, to npm when a version tag (v1.2.3) is pushed.
 # Auth is npm trusted publishing (OIDC): no npm token is stored in GitHub. Each package must list
-# this repository and workflow file as a trusted publisher on npmjs.com (see RELEASING.md).
+# this repository, this workflow file and the npm-publish environment as a trusted publisher on
+# npmjs.com (see RELEASING.md).
+#
+# Two jobs: `build` (checks, tests, packs) runs on every trigger with no environment, so a manual
+# run from the Actions tab is a dry run that works from any branch. `publish` runs only for a v* tag,
+# in the npm-publish environment (approval and tag rules), and publishes the tarballs `build` made.
 on:
   push:
     tags: ["v*"]
-  workflow_dispatch:
-    inputs:
-      dry_run:
-        description: "Build, test and pack only; publish nothing"
-        type: boolean
-        default: true
+  workflow_dispatch: # dry run: build, test and pack only
 
 permissions:
   contents: read
-  id-token: write # OIDC token for npm trusted publishing and provenance
 
 concurrency:
   group: release
   cancel-in-progress: false
 
 jobs:
-  publish:
-    environment: npm-publish
+  build:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: pnpm/action-setup@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: 24 # npm 11.5+ is needed for trusted publishing
+          node-version: 24
           cache: pnpm
-          registry-url: https://registry.npmjs.org
 
       - name: Check the tag matches both package versions
         if: github.ref_type == 'tag'
@@ -62,9 +59,34 @@ jobs:
           (cd packages/cli && pnpm pack --pack-destination ../../.release)
           ls -l .release
 
+      - uses: actions/upload-artifact@v4
+        with:
+          name: packages
+          path: .release/*.tgz
+          if-no-files-found: error
+
+  publish:
+    needs: build
+    if: github.ref_type == 'tag'
+    environment: npm-publish
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write # OIDC token for npm trusted publishing and provenance
+    steps:
+      - uses: actions/checkout@v4 # package.json files give the names and versions
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24 # npm 11.5+ is needed for trusted publishing
+          registry-url: https://registry.npmjs.org
+      - uses: actions/download-artifact@v4
+        with:
+          name: packages
+          path: .release
+
       - name: Publish to npm (core first; skips a version that is already published)
-        if: github.ref_type == 'tag' || inputs.dry_run == false
         run: |
+          ls -l .release
           for pkg in core cli; do
             name=$(node -p "require('./packages/$pkg/package.json').name")
             version=$(node -p "require('./packages/$pkg/package.json').version")
@@ -75,8 +97,3 @@ jobs:
             tarball=$(ls .release/*.tgz | grep -E "/$(echo "$name" | sed 's#@##; s#/#-#')-$version\.tgz$")
             npm publish "$tarball" --access public --provenance
           done
-
-      - uses: actions/upload-artifact@v4
-        with:
-          name: packages
-          path: .release/*.tgz
