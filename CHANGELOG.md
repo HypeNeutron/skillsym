@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.2.0 — 2026-12-01
 
 ### Added
 - **Skills created directly in the hub**: `status` and `check` list hub folders that are not in the manifest as "Not registered" (`check` exits 1, `--json` has `unregistered`); `assign` registers such a folder in place and links it. Loose files, `.`/`tmp*` folders, folders without `SKILL.md` and invalid names are ignored; a `SKILL.md` `name:` that differs from the folder is reported and never registered.
@@ -14,6 +14,16 @@
 - **`skillsym update [skill...] [--dry-run]`**: explicitly fetch and update GitHub-tracked and local-git skills with backups before every overwrite, local-edit conflict detection (`overwrite` / `keep`), `upstream-missing` safety, and automatic `skills-json` refresh (`status` and `check` stay 100% offline).
 - **Automatic origin discovery**: `add`, `import`, and lazy backfill in `update` auto-detect upstream URLs/subpaths from `~/.agents/.skill-lock.json` (`npx skills`), `SKILL.md` frontmatter (`repository`), and local git `origin` remotes; local `.git` repos without an `origin` remain `local-only` unless local source files changed.
 - **Orchestrator watch-and-diff (`upstreams[]`)**: `skillsym add <repo> [-s <skill>] --upstream <orchestrator>` (plus automatic discovery from nested `_archive/*/SKILL.md` folders, leaving `NOTICE.md` attribution untouched) watches upstream repos without ever altering adapted orchestrator files; `skillsym update` diffs scoped subpaths and offers `[m] mark-reviewed` / `--mark-reviewed`.
+
+### Changed
+- **`check` exits 1 when the hub has unregistered skill folders** (see "Skills created directly in the hub" above). A script or CI job that passed with 0.1.0 can now fail until those folders are registered or removed.
+
+### Fixed
+- **Concurrent commands could lose a change**: the hub lock could delete another process's live lock while reclaiming one left by an exited process, so two commands wrote `manifest.json` at once (seen as a skill missing after parallel `add`s, all exiting 0). Locks now carry a token, stale locks are reclaimed under a guard only if unchanged, and a process releases only its own lock.
+- **Local git sources reached through a symlink or a Windows short name** (`/var` on macOS, `RUNNER~1`) got a wrong `subpath` (`../../…`); it now comes from `git rev-parse --show-prefix`.
+
+### Releases
+- npm publishing runs from GitHub Actions on a `v*` tag, with npm trusted publishing and provenance, behind the `npm-publish` environment (see RELEASING.md).
 
 ## 0.1.0 — 2026-11-02
 
