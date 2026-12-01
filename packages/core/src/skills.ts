@@ -24,6 +24,8 @@ export interface SkillInfo {
   remote?: RemoteSkillInfo;
   /** Watched upstream sources for combined/orchestrator skills. */
   upstreams?: RemoteSkillInfo[];
+  /** True when the skill is registered but its folder is gone (deleted outside skillsym). */
+  missing?: boolean;
 }
 
 export interface AddSkillOptions {
@@ -272,10 +274,11 @@ export async function replaceHubSkillFromSource(
 
 export async function listSkills(hub: Hub): Promise<SkillInfo[]> {
   const manifest = await readManifest(hub.manifestPath);
-  return Object.keys(manifest.skills)
-    .sort()
-    .map((name) => {
+  const names = Object.keys(manifest.skills).sort();
+  return Promise.all(
+    names.map(async (name) => {
       const entry = manifest.skills[name]!;
+      const missing = !(await isDirectory(path.join(hub.skillsDir, name)));
       return {
         name,
         path: path.join(hub.skillsDir, name),
@@ -285,6 +288,8 @@ export async function listSkills(hub: Hub): Promise<SkillInfo[]> {
         ...(entry.source ? { source: entry.source } : {}),
         ...(entry.remote ? { remote: { ...entry.remote } } : {}),
         ...(entry.upstreams?.length ? { upstreams: entry.upstreams.map((u) => ({ ...u })) } : {}),
+        ...(missing ? { missing: true } : {}),
       };
-    });
+    }),
+  );
 }

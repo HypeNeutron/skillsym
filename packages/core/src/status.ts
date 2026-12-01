@@ -431,6 +431,18 @@ async function scanSkillsJsonAgents(
         });
         continue;
       }
+      if (manifest.skills[name]!.mode !== "source-link" && !(await isDirectory(path.join(hub.skillsDir, name)))) {
+        // Registered, but its hub folder was deleted outside skillsym: nothing left to deliver.
+        entries.push({
+          skill: name,
+          agents: [agent.id],
+          path: `${skillsJsonPath}#${name}`,
+          status: "dangling",
+          owned: Boolean(owned?.skills.includes(name)),
+          delivery: "skills-json",
+        });
+        continue;
+      }
       if (targetInvalid) {
         entries.push({
           skill: name,
