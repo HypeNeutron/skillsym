@@ -16,6 +16,8 @@ import {
   runGit,
   slugForRemote,
   syncRemoteClone,
+  reportFetch,
+  type OnProgress,
   type GitRunner,
   type ParsedRemoteTarget,
   type RemoteSyncResult,
@@ -59,6 +61,8 @@ export interface UpdateOptions {
   /** Advance watched `upstreams[].commit` baselines on combined/orchestrator skills. */
   markReviewed?: boolean;
   lock?: LockOptions;
+  /** Told how many skills are checked and when each source is fetched, so the CLI can show progress. */
+  onProgress?: OnProgress;
 }
 
 export interface UpdatePlan {
@@ -143,6 +147,7 @@ async function evaluateUpdates(hub: Hub, options: UpdateOptions, dryRun: boolean
   const manifest = await readManifest(hub.manifestPath);
   const names = selectTargetSkills(Object.keys(manifest.skills), options.skills);
   if (!names.length) return [];
+  options.onProgress?.({ type: "check-start", skills: names.length });
 
   const git = options.git ?? runGit;
   const shouldFetch = options.fetch !== false;
@@ -221,7 +226,7 @@ async function evaluateUpdates(hub: Hub, options: UpdateOptions, dryRun: boolean
       const repoDir = path.join(hub.remotesDir, target.slug);
       if (await isDirectory(path.join(repoDir, ".git"))) {
         if (shouldFetch) {
-          await git(["fetch", "--quiet", "--tags", "--force", "--prune", "origin"], repoDir);
+          await reportFetch(options.onProgress, target.label, () => git(["fetch", "--quiet", "--tags", "--force", "--prune", "origin"], repoDir));
         }
         const refToCheck = target.ref
           ? await (async () => {
@@ -237,7 +242,7 @@ async function evaluateUpdates(hub: Hub, options: UpdateOptions, dryRun: boolean
     }
     let promise = remoteCache.get(key);
     if (!promise) {
-      promise = syncRemoteClone(hub, target, { git, fetch: shouldFetch });
+      promise = syncRemoteClone(hub, target, { git, fetch: shouldFetch, onProgress: options.onProgress });
       remoteCache.set(key, promise);
     }
     return promise;
@@ -466,7 +471,7 @@ async function evaluateUpdates(hub: Hub, options: UpdateOptions, dryRun: boolean
       const dirty = (await git(["status", "--porcelain"], localGit.root)).trim();
       if (!dirty) {
         try {
-          await git(["pull", "--ff-only", "--quiet"], localGit.root);
+          await reportFetch(options.onProgress, localGit.url, () => git(["pull", "--ff-only", "--quiet"], localGit.root));
         } catch {
           // Local repo may have no upstream tracking branch or be offline; fall back to working tree state.
         }
