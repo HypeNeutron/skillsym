@@ -70,10 +70,14 @@ describe("-a agy", () => {
       env: { SKILLSYM_HOME: home, HOME: userHome, USERPROFILE: userHome },
       interactive: false,
     };
+    const listeners = () => [process.listenerCount("SIGINT"), process.listenerCount("SIGTERM")];
+    const before = listeners();
     const done = main(["watch", "-a", "agy"], io);
     for (let i = 0; i < 100 && !out.some((l) => l.startsWith("registered fresh")); i++) await new Promise((r) => setTimeout(r, 100));
     process.emit("SIGINT");
     expect(await done).toBe(0);
+    // Stopping on one signal must not leave the other listener behind (it would end a later in-process watch).
+    expect(listeners()).toEqual(before);
     expect(out.find((l) => l.startsWith("registered fresh"))).toBe("registered fresh -> antigravity");
     const manifest = JSON.parse(await fs.readFile(path.join(home, "manifest.json"), "utf8"));
     expect(manifest.skills.fresh.agents).toEqual(["antigravity"]);

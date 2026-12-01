@@ -1692,8 +1692,14 @@ async function runWatch(hub: Hub, agents: string[], io: Io, homedir: string): Pr
   });
   io.stdout(`Watching ${hub.skillsDir}; press Ctrl+C to stop.`);
   await new Promise<void>((resolve) => {
-    process.once("SIGINT", resolve);
-    process.once("SIGTERM", resolve);
+    // Whichever signal stops us, remove both listeners so none is left behind for a later watch.
+    const stop = () => {
+      process.off("SIGINT", stop);
+      process.off("SIGTERM", stop);
+      resolve();
+    };
+    process.on("SIGINT", stop);
+    process.on("SIGTERM", stop);
   });
   watching.close();
   return 0;
