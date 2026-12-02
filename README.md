@@ -216,18 +216,18 @@ registered; rename one of them. A registered skill whose folder you deleted by h
 |---|---|
 | `skillsym init [name]` | Create a `SKILL.md` template in `./<name>` (or here, named after this folder). |
 | `skillsym add <path> [-a agents]` | Copy one skill folder into the hub and optionally assign it. |
-| `skillsym add <owner/repo> [-s skill] [-a agents] [--dry-run]` | Clone or fetch a GitHub/git repo into `<hub>/remotes/` and copy its skills (or only `-s <skill>`) into the hub; attaches tracking if a skill already exists there. |
+| `skillsym add <owner/repo> [-s skill] [-a agents] [--dry-run]` | Clone or fetch a GitHub/git repo into `<hub>/remotes/` and copy its skills (or only `-s <skill>`) into the hub; attaches tracking if a skill already exists there. In a terminal it shows `fetching …` / `fetched … (1.4s)` while it downloads. |
 | `skillsym add <library> [-a agents] [--dry-run]` | A folder of skills: copy every skill in it (any depth; `.git` and `node_modules` are skipped). The library is not changed. |
 | `skillsym add <library> --link [-a agents]` | Link the hub to your library instead of copying it. Run it again to pick up new skills, or to point at the library's new location after you move it. |
 | `skillsym add <owner/repo> [-s skill] --upstream <skill>` | Watch an upstream repo for a combined/orchestrator skill without touching its adapted hub files. |
 | `skillsym assign <skill...> -a <agents>` | Link hub skills into agents' folders. |
-| `skillsym list [-a agents]` / `ls` | List hub skills, their agents, and where linked/remote skills come from. |
-| `skillsym open <skill>` | Print a skill's folder and open it in `$EDITOR`, or your file manager. A `--link` skill opens in your library. |
+| `skillsym list [-a agents]` / `ls` | List hub skills, their agents, and where linked/remote skills come from. A skill whose hub folder is gone is marked `(missing)` (`missing: true` in `--json`). |
+| `skillsym open <skill>` | Print a skill's folder and open it in `$EDITOR`, or your file manager. A `--link` skill opens in your library. If the skill's folder is missing, it says so and exits 2 instead of opening anything. |
 | `skillsym status [skill...] [-a agents] [--only states] [--all]` | Show links by status: what needs attention, unmanaged skills, news from linked libraries, and a count. `--all` also lists links that are fine; `--only` and names narrow it. |
 | `skillsym check` | Same as `status`, but exits 1 if anything is not in sync (for CI and scripts). |
 | `skillsym sync [skill...] [-a agents] [--dry-run]` | Repair drift, optionally only for those skills or agents. Fixes what it can decide alone and asks about the rest. Also registers skill folders you created in the hub (see [Skills you create in the hub](#skills-you-create-in-the-hub)). |
 | `skillsym watch [-a agents]` | Keep running; register and link skills you create in the hub's skills folder once changes settle for 2 seconds. See [Watch](#watch). |
-| `skillsym update [skill...] [--dry-run]` | Fetch and update GitHub-tracked and git-backed skills in the hub (backs up existing copies, asks before overwriting local edits, and keeps skills removed upstream). |
+| `skillsym update [skill...] [--dry-run]` | Fetch and update GitHub-tracked and git-backed skills in the hub (backs up existing copies, asks before overwriting local edits, and keeps skills removed upstream). In a terminal it shows `Checking N skills…` and each `fetching …` / `fetched …` on stderr; piped output and `--json` are unchanged. |
 | `skillsym import [--dry-run]` | Move skills found in agents' folders into the hub. |
 | `skillsym import <skill...> [-a agents]` / `import -a <agents>` | Only those skills, or only copies in those agents' folders. Other agents' copies are not compared or touched. |
 | `skillsym import --continue` / `--abort` | Finish or drop an open merge. |
@@ -283,7 +283,7 @@ skipped skill) · `2` an error. With `--json`, errors are printed as `{"error": 
 | `synced` | Our link is in place. | — |
 | `covered` | The agent already sees the skill through another agent's folder. | — |
 | `missing` | Assigned, but nothing is there. | Links it (or asks, if it was our link and someone removed it). |
-| `dangling` | Our link points at a hub location that no longer exists (the hub moved). | Re-links it. |
+| `dangling` | Our link points at a hub location that no longer exists: the hub moved, or the skill's own hub folder was deleted outside skillsym (a *ghost*). | Hub moved: re-links it. Ghost: reports it (nothing to link); restore the folder, or run `skillsym remove <skill>`. |
 | `replaced` | Something replaced our link. | Same content: re-links (the copy is backed up). Different: asks — adopt, restore, or fork. |
 | `blocked` | An assigned path holds something skillsym did not create. | Leaves it; use `import`. |
 | `orphaned` | Our link is no longer assigned. | Removes the link. |
