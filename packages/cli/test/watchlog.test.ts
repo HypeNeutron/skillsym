@@ -40,7 +40,7 @@ async function watchWhile(args: string[], during: () => Promise<void>, interacti
   const before = process.listeners("SIGINT");
   const done = main(["watch", "--interval", "0", ...args], io(interactive));
   try {
-    await until(() => out.some((l) => /watching \d+ folders/.test(l)));
+    await until(() => out.some((l) => /watching \d+ folders?/.test(l)));
     await during();
   } finally {
     const stop = process.listeners("SIGINT").find((l) => !before.includes(l)) as Fn | undefined;
@@ -53,9 +53,8 @@ describe("watch log", () => {
   it("without a terminal, watch appends ISO-timestamped lines to <hub>/watch.log; the terminal lines are unchanged", async () => {
     await watchWhile([], async () => {});
     const log = await fs.readFile(path.join(hub.home, "watch.log"), "utf8");
-    expect(log.trimEnd().split("\n")[0]).toMatch(/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z {2}watching {2}\d+ folders \(hub/);
-    console.log(`watch.log:\n${log}`);
-    expect(out.find((l) => l.includes("watching"))).toMatch(/^\d\d:\d\d:\d\d {2}watching \d+ folders/);
+    expect(log.trimEnd().split("\n")[0]).toMatch(/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z {2}watching {2}\d+ folders? \(hub/);
+    expect(out.find((l) => l.includes("watching"))).toMatch(/^\d\d:\d\d:\d\d {2}watching \d+ folders?/);
   }, 40_000);
 
   it("--log - turns the log off", async () => {

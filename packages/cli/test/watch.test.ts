@@ -108,6 +108,13 @@ describe("watch output lines", () => {
     h.watching.close();
   });
 
+  it("says `1 folder`, not `1 folders`", async () => {
+    const h = harness(async () => quiet, { specs: [hubSpec], agents: [] });
+    await h.watching.started;
+    expect(h.events[0]).toMatch(/^watching: 1 folder \(hub\)/);
+    h.watching.close();
+  });
+
   it("names the full-check interval in seconds when it is not whole minutes, and says when it is off", async () => {
     const a = harness(async () => quiet, { intervalSec: 90 });
     await a.watching.started;
@@ -469,7 +476,7 @@ describe("watch with a real hub", () => {
     }
     const lines = events.map((e) => `${e.kind}: ${e.text}`);
     console.log(lines.join("\n"));
-    expect(lines[0]).toMatch(/^watching: \d+ folders \(hub \+ claude/);
+    expect(lines[0]).toMatch(/^watching: \d+ folders? \(hub \+ claude/);
     expect(lines.filter((l) => l.startsWith("fixed"))).toEqual(["fixed: foo -> claude: link was deleted, re-linked (to stop using foo in claude: skillsym remove foo -a claude)"]);
     expect(lines.filter((l) => l.startsWith("needs you"))).toEqual([]);
   }, 30_000);
@@ -584,7 +591,7 @@ describe("watch command line", () => {
       const done = main(["watch", "--interval", "0"], io(root, out));
       // Wait for the listeners AND the start line: under a loaded full run the first run can still be going
       // when the listeners are in place, and stopping then (correctly) prints nothing.
-      const started = () => /watching \d+ folders \(hub/.test(out.join("\n"));
+      const started = () => /watching \d+ folders? \(hub/.test(out.join("\n"));
       const deadline = Date.now() + 25_000;
       while (Date.now() < deadline && !(added.SIGINT.length && added.SIGTERM.length && started())) await new Promise((r) => setTimeout(r, 25));
       (process as unknown as { on: unknown }).on = realOn;
@@ -595,7 +602,7 @@ describe("watch command line", () => {
       expect(await done).toBe(0);
       for (const fn of added.SIGINT) expect(process.listeners("SIGINT")).not.toContain(fn);
       for (const fn of added.SIGTERM) expect(process.listeners("SIGTERM")).not.toContain(fn);
-      expect(out.join("\n")).toMatch(/watching \d+ folders \(hub/);
+      expect(out.join("\n")).toMatch(/watching \d+ folders? \(hub/);
     } finally {
       (process as unknown as { on: unknown }).on = realOn;
       await removeDir(root);
