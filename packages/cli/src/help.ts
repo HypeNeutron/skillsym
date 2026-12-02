@@ -310,6 +310,8 @@ It never asks. Lines it prints:
   resolved   <skill> -> <agent>: the problem is gone
 New skills go to the agents in -a, or in config.json's newSkills.agents; with neither, watch says so once and leaves
 them alone. If another skillsym command holds the hub, it tries again shortly.
+Without a terminal it also appends every line, with an ISO timestamp, to <hub>/watch.log (renamed to watch.log.1 past
+1 MB), and it keeps <hub>/watch.json up to date; "skillsym status" reads that file and starts with a "watch:" line.
 Press Ctrl+C to stop. To start it at login, see the README.
 
 Options:
@@ -317,6 +319,7 @@ Options:
                      ids: claude, codex, cursor, gemini, antigravity (agy), universal
   --report-only      Change nothing: report what watch would repair as "needs you" lines
   --interval <sec>   Full check every <sec> seconds (default 600; 0 = only when something changes)
+  --log <file>       Append lines to this file (any mode); '-' = no log. Default: <hub>/watch.log without a terminal
 
 watch takes no --dry-run, --json or -y.
 

@@ -16,7 +16,7 @@ export interface CompletionSource {
 
 const ALIASES: Record<string, string> = { ls: "list", rm: "remove", library: "lib" };
 /** Options that take a value, so the word after them is not a skill name. */
-const VALUE_OPTIONS = ["-a", "--agent", "-s", "--skill", "--only", "--upstream"];
+const VALUE_OPTIONS = ["-a", "--agent", "-s", "--skill", "--only", "--upstream", "--interval", "--log"];
 export const COMPLETION_SHELLS = ["powershell", "bash", "zsh"];
 
 /** Candidates for the word being typed (`current`), given the words before it. */
@@ -56,7 +56,7 @@ export async function complete(current: string, before: string[], source: Comple
     case "completion":
       return rest.length ? [] : matching(COMPLETION_SHELLS);
     case "config":
-      if (!rest.length) return matching(["add", "remove"]);
+      if (!rest.length) return matching(["add", "remove", "open"]);
       if ((rest[0] === "remove" || rest[0] === "rm") && rest.length === 1) return matching(await source.configAgents());
       return [];
     case "lib":

@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+### Added
+- **`watch` detects and repairs drift** (not only new skills): it watches the hub, each installed agent's skills folder and the `skills-json` files, runs a full check every `--interval` seconds (default 600; `0` = off), and prints one line per event: `fixed`, `needs you` (once while the problem lasts) and `resolved`. A link skillsym created and you deleted is put back, with a hint: `fixed <skill> -> <agent>: link was deleted, re-linked (to stop using <skill> in <agent>: skillsym remove <skill> -a <agent>)`. `--report-only` changes nothing and reports repairs as `needs you` lines.
+- **`watch` log, state file and status line**: without a terminal, watch appends ISO-timestamped lines to `<hub>/watch.log` (rotated to `watch.log.1` past 1 MB; `--log <file>` / `--log -`) and keeps `<hub>/watch.json` (removed on a clean stop). `skillsym status` starts with `watch: running since 09:12 · last check 2 min ago · 1 needs you (see <log>)` or `watch: not running (last check 3 h ago)`; `status --json` has `watch`. `check` exit codes are unchanged.
+- **`skillsym open` forms and `skillsym config open`**: open the hub's skills folder, a skill, an agent's skills folder (`-a`) or `config.json`; without a terminal, or with `--json`, they only print the path. Tab completes `config open`.
+
+### Fixed
+- **`sync` reports skills-json ghosts**: a registered skill whose hub folder was deleted is now reported as a conflict for `antigravity` (skills-json delivery) too, like for folder agents, instead of silently; `sync -y` exits 1 and lists every agent.
+- **No shell when launching editors and file managers** (security): `open` and `config open` no longer go through `cmd /c` on Windows, and `$EDITOR` is never run through a shell, so a path or an `$EDITOR` value cannot inject commands. `EDITOR=code` on Windows (a `.cmd` shim that needs a shell) falls back to Explorer instead.
+
 ## 0.3.0 — 2026-12-02
 
 ### Added

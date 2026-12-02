@@ -108,6 +108,13 @@ describe("watch output lines", () => {
     h.watching.close();
   });
 
+  it("says `1 folder`, not `1 folders`", async () => {
+    const h = harness(async () => quiet, { specs: [hubSpec], agents: [] });
+    await h.watching.started;
+    expect(h.events[0]).toMatch(/^watching: 1 folder \(hub\)/);
+    h.watching.close();
+  });
+
   it("names the full-check interval in seconds when it is not whole minutes, and says when it is off", async () => {
     const a = harness(async () => quiet, { intervalSec: 90 });
     await a.watching.started;
@@ -469,7 +476,7 @@ describe("watch with a real hub", () => {
     }
     const lines = events.map((e) => `${e.kind}: ${e.text}`);
     console.log(lines.join("\n"));
-    expect(lines[0]).toMatch(/^watching: \d+ folders \(hub \+ claude/);
+    expect(lines[0]).toMatch(/^watching: \d+ folders? \(hub \+ claude/);
     expect(lines.filter((l) => l.startsWith("fixed"))).toEqual(["fixed: foo -> claude: link was deleted, re-linked (to stop using foo in claude: skillsym remove foo -a claude)"]);
     expect(lines.filter((l) => l.startsWith("needs you"))).toEqual([]);
   }, 30_000);
@@ -541,12 +548,13 @@ describe("watch resolved, end to end", () => {
 });
 
 describe("watch command line", () => {
-  function io(root: string, out: string[] = []): Io {
+  function io(root: string, out: string[] = [], signal?: AbortSignal): Io {
     const userHome = path.join(root, "user");
     return {
       stdout: (l) => void out.push(l),
       stderr: () => {},
       env: { SKILLSYM_HOME: path.join(root, "hub"), HOME: userHome, USERPROFILE: userHome },
+      ...(signal ? { signal } : {}),
     };
   }
 
@@ -574,17 +582,19 @@ describe("watch command line", () => {
     // Record what THIS watch adds, so listeners other code puts on process cannot make the check flaky.
     type Fn = (...a: unknown[]) => void;
     const added: { SIGINT: Fn[]; SIGTERM: Fn[] } = { SIGINT: [], SIGTERM: [] };
-    const realOn = process.on.bind(process);
+    const realOn = process.on; // the original function, restored as-is
     const spy = (event: string | symbol, fn: Fn) => {
       if (event === "SIGINT" || event === "SIGTERM") added[event].push(fn);
-      return realOn(event as never, fn as never);
+      return realOn.call(process, event as never, fn as never);
     };
     (process as unknown as { on: unknown }).on = spy;
+    // Safety net only: if anything below fails before the SIGINT handler runs, abort so the watch never keeps running.
+    const safety = new AbortController();
     try {
-      const done = main(["watch", "--interval", "0"], io(root, out));
+      const done = main(["watch", "--interval", "0"], io(root, out, safety.signal));
       // Wait for the listeners AND the start line: under a loaded full run the first run can still be going
       // when the listeners are in place, and stopping then (correctly) prints nothing.
-      const started = () => /watching \d+ folders \(hub/.test(out.join("\n"));
+      const started = () => /watching \d+ folders? \(hub/.test(out.join("\n"));
       const deadline = Date.now() + 25_000;
       while (Date.now() < deadline && !(added.SIGINT.length && added.SIGTERM.length && started())) await new Promise((r) => setTimeout(r, 25));
       (process as unknown as { on: unknown }).on = realOn;
@@ -595,9 +605,34 @@ describe("watch command line", () => {
       expect(await done).toBe(0);
       for (const fn of added.SIGINT) expect(process.listeners("SIGINT")).not.toContain(fn);
       for (const fn of added.SIGTERM) expect(process.listeners("SIGTERM")).not.toContain(fn);
-      expect(out.join("\n")).toMatch(/watching \d+ folders \(hub/);
+      expect(out.join("\n")).toMatch(/watching \d+ folders? \(hub/);
     } finally {
       (process as unknown as { on: unknown }).on = realOn;
+      safety.abort();
+      await removeDir(root);
+      expect(process.on).toBe(realOn);
+    }
+  }, 40_000);
+
+  it("io.signal stops watch like Ctrl+C, and an already aborted signal stops it at once; no listener is left", async () => {
+    const root = await makeTempDir("skillsym-watch-");
+    const out: string[] = [];
+    const counts = () => [process.listenerCount("SIGINT"), process.listenerCount("SIGTERM")];
+    const before = counts();
+    try {
+      const ctl = new AbortController();
+      const done = main(["watch", "--interval", "0"], io(root, out, ctl.signal));
+      const deadline = Date.now() + 25_000;
+      while (Date.now() < deadline && !/watching \d+ folders? \(hub/.test(out.join("\n"))) await new Promise((r) => setTimeout(r, 25));
+      ctl.abort();
+      expect(await done).toBe(0);
+      expect(counts()).toEqual(before);
+
+      const pre = new AbortController();
+      pre.abort();
+      expect(await main(["watch", "--interval", "0"], io(root, [], pre.signal))).toBe(0);
+      expect(counts()).toEqual(before);
+    } finally {
       await removeDir(root);
     }
   }, 40_000);

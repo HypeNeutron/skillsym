@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import { existsSync, mkdirSync, lstatSync, readFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, lstatSync, readFileSync, renameSync, rmSync, statSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { parseArgs } from "node:util";
@@ -17,6 +17,11 @@ import {
   listSkills,
   openHub,
   hubPaths,
+  readWatchStatus,
+  removeWatchState,
+  writeWatchState,
+  type WatchOpenProblem,
+  type WatchStatus,
   resolveHubHome,
   choicesFor,
   isValidSkillName,
@@ -115,6 +120,8 @@ export interface Io {
   interactive?: boolean;
   /** Ask one question and return the typed answer. Rejects with PromptCancelled on Ctrl+C or end of input. */
   ask?: (question: string) => Promise<string>;
+  /** Stops a long-running command (`watch`) like Ctrl+C does; for callers that run the CLI in-process. */
+  signal?: AbortSignal;
 }
 
 /** The user pressed Ctrl+C (or input ended) at a question: nothing they answered is applied. */
@@ -144,7 +151,7 @@ Commands:
                                 statuses, comma-separated; names and -a narrow it to those skills and agents
   check                         Same as status, but exit 1 if anything is not synced (for CI and scripts)
   watch [-a <agents>]           Keep running: repair drift and register new skills; what needs you is reported once
-                                ([--report-only] changes nothing; [--interval <sec>] sets the full check)
+                                ([--report-only] changes nothing; [--interval <sec>] sets the full check; [--log <file>])
   sync [skill...] [-a <agents>] [--dry-run]
                                 Make the agents' folders match the manifest (with names or -a, only those);
                                 asks about conflicts
@@ -181,6 +188,9 @@ Options:
                      add: every installed agent; remove: every skill;
                      status, check: list every link
   -dr, --dry-run     Show what would change without changing anything
+  --report-only      watch: change nothing, report what it would repair
+  --interval <sec>   watch: full check every <sec> seconds (default 600; 0 = only when something changes)
+  --log <file>       watch: log file (default <hub>/watch.log without a terminal; '-' = no log)
   --link             With add: link to your library instead of copying (the library stays the source of truth)
   --upstream <skill> With add: watch a repo for an existing orchestrator skill without editing its files
   --mark-reviewed    With update: mark watched orchestrator upstream changes as reviewed
@@ -220,7 +230,7 @@ export const COMMAND_OPTIONS: Record<string, string[]> = {
   lib: ["dry-run", "yes"],
   library: ["dry-run", "yes"],
   migrate: ["dry-run", "yes"],
-  watch: ["agent", "report-only", "interval"],
+  watch: ["agent", "report-only", "interval", "log"],
 };
 const GLOBAL_OPTIONS = ["json", "help", "version", "global", "project"];
 
@@ -523,8 +533,10 @@ ${OPEN_HINT}`);
       };
       // What is clean depends on what was asked about; a report on everything keeps its library checks.
       if (filtered || only.length) view.clean = view.entries.every((e) => e.status === "synced" || e.status === "covered") && !view.unregistered.length;
-      if (json) io.stdout(JSON.stringify(view));
+      const watchStatus = command === "status" ? await readWatchStatus(hub) : null;
+      if (json) io.stdout(JSON.stringify(watchStatus ? { ...view, watch: watchStatus } : view));
       else {
+        if (watchStatus) io.stdout(formatWatchLine(watchStatus));
         io.stdout(formatStatus(view, Boolean(values.all) || only.length > 0, filtered || only.length > 0));
         // It just said "assign <skill>": show which.
         if (!report.entries.length && !filtered && !only.length) {
@@ -917,12 +929,13 @@ ${file}` : folder);
     }
     case "watch": {
       if (json) throw new UsageError("watch does not take --json: it prints a line per event until you press Ctrl+C");
-      if (rest.length) throw new UsageError("watch takes no names: skillsym watch [-a <agents>] [--report-only] [--interval <sec>]");
+      if (rest.length) throw new UsageError("watch takes no names: skillsym watch [-a <agents>] [--report-only] [--interval <sec>] [--log <file>]");
       const rawInterval = values.interval;
       if (rawInterval !== undefined && !/^\d+$/.test(rawInterval)) throw new UsageError(`--interval takes whole seconds (0 = no full check), not "${rawInterval}"`);
       return runWatch(hub, agents, io, userHome(io.env), {
         reportOnly: Boolean(values["report-only"]),
         intervalSec: rawInterval === undefined ? DEFAULT_INTERVAL_SEC : Number(rawInterval),
+        ...(values.log === undefined ? {} : { log: values.log }),
       });
     }
     case "migrate": {
@@ -1621,6 +1634,7 @@ function parseCommandLine(argv: string[]) {
         "mark-reviewed": { type: "boolean" },
         "report-only": { type: "boolean" },
         interval: { type: "string" },
+        log: { type: "string" },
         continue: { type: "boolean" },
         abort: { type: "boolean" },
         yes: { type: "boolean", short: "y" },
@@ -1946,15 +1960,98 @@ export function makeWatchRun(hub: Hub, options: WatchRunOptions): () => Promise<
   };
 }
 
+/** "just now", "2 min ago", "3 h ago", "2 d ago". */
+function ago(iso: string, now: number): string {
+  const min = Math.floor((now - Date.parse(iso)) / 60_000);
+  if (Number.isNaN(min)) return "a while ago";
+  if (min < 1) return "just now";
+  if (min < 60) return `${min} min ago`;
+  if (min < 48 * 60) return `${Math.floor(min / 60)} h ago`;
+  return `${Math.floor(min / 1440)} d ago`;
+}
+
+/** The first line of `skillsym status` when watch has left its state file. */
+export function formatWatchLine(w: WatchStatus, now = Date.now()): string {
+  const check = ago(w.lastCheckAt, now);
+  if (!w.running) return `watch: not running (last check ${check})`;
+  const d = new Date(w.startedAt);
+  const since = Number.isNaN(d.getTime()) ? w.startedAt : `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+  const needs = w.open.length ? ` · ${w.open.length} needs you${w.log ? ` (see ${w.log})` : ""}` : "";
+  return `watch: running since ${since} · last check ${check}${needs}`;
+}
+
+const LOG_LIMIT = 1024 * 1024;
+
+/** Append one line to the log; past 1 MB the file is first renamed to <file>.1 (one old file kept). Never throws. */
+function appendLog(file: string, line: string, onError: (message: string) => void): void {
+  try {
+    mkdirSync(path.dirname(file), { recursive: true });
+    let size = 0;
+    try {
+      size = statSync(file).size;
+    } catch {
+      // No log yet.
+    }
+    if (size > LOG_LIMIT) {
+      rmSync(`${file}.1`, { force: true });
+      renameSync(file, `${file}.1`);
+    }
+    appendFileSync(file, `${line}\n`);
+  } catch (err) {
+    onError(`watch: cannot write the log ${file}: ${(err as Error).message}`);
+  }
+}
+
 /** Run `skillsym watch` until Ctrl+C. Never asks: new skills go to -a, or to config.json's newSkills.agents. */
-async function runWatch(hub: Hub, agents: string[], io: Io, homedir: string, options: { reportOnly: boolean; intervalSec: number }): Promise<ExitCode> {
+async function runWatch(hub: Hub, agents: string[], io: Io, homedir: string, options: { reportOnly: boolean; intervalSec: number; log?: string }): Promise<ExitCode> {
   const profiles = await loadProfiles(hub, homedir);
   const only = agents.length ? (await resolveAgents(agents, profiles)).map((a) => a.id) : undefined;
+  // No terminal: log by default. --log <file> picks a file in any mode; --log - turns logging off.
+  const logFile: string | null =
+    options.log === "-" ? null : options.log !== undefined ? path.resolve(io.cwd ?? process.cwd(), options.log) : io.interactive ? null : path.join(hub.home, "watch.log");
+  let warned = false;
+  const warn = (message: string) => {
+    if (!warned) io.stderr(message);
+    warned = true;
+  };
+
+  // watch.json: written after each run, removed on stop. Writes are chained so the removal is always last.
+  const startedAt = new Date().toISOString();
+  let since = new Map<string, string>();
+  let chain: Promise<void> = Promise.resolve();
+  let stopped = false;
+  const queue = (job: () => Promise<void>) => {
+    chain = chain.then(job).catch((err: Error) => warn(`watch: cannot write watch.json: ${err.message}`));
+  };
+  const recordRun = (run: WatchRun) => {
+    const now = new Date().toISOString();
+    const open: WatchOpenProblem[] = [];
+    const kept = new Map<string, string>();
+    for (const p of run.problems) {
+      const key = `${p.skill}|${p.agent}|${p.kind}`;
+      const first = since.get(key) ?? now;
+      kept.set(key, first);
+      open.push({ skill: p.skill, agent: p.agent, kind: p.kind, message: p.message, since: first });
+    }
+    since = kept;
+    queue(async () => {
+      if (!stopped) await writeWatchState(hub, { pid: process.pid, startedAt, lastCheckAt: now, intervalSec: options.intervalSec, log: logFile, open });
+    });
+  };
+  const doRun = makeWatchRun(hub, { agents, reportOnly: options.reportOnly, homedir });
+
   const watching = startWatching({
     targets: async () => resolveWatchTargets(hub, await loadProfiles(hub, homedir), only),
     watch: (spec, onEvent) => fsWatcher(spec, onEvent, (err) => io.stderr(`watch: ${err.message}`)),
-    run: makeWatchRun(hub, { agents, reportOnly: options.reportOnly, homedir }),
-    sink: (event) => io.stdout(formatWatchEvent(event)),
+    run: async () => {
+      const result = await doRun();
+      recordRun(result);
+      return result;
+    },
+    sink: (event) => {
+      io.stdout(formatWatchEvent(event));
+      if (logFile) appendLog(logFile, `${new Date().toISOString()}  ${event.kind}  ${event.text}`, warn);
+    },
     intervalSec: options.intervalSec,
   });
   await new Promise<void>((resolve) => {
@@ -1962,12 +2059,20 @@ async function runWatch(hub: Hub, agents: string[], io: Io, homedir: string, opt
     const stop = () => {
       process.off("SIGINT", stop);
       process.off("SIGTERM", stop);
+      io.signal?.removeEventListener("abort", stop);
       resolve();
     };
+    // io.signal: a deterministic stop for callers running watch in-process (tests); already aborted = stop now.
+    if (io.signal?.aborted) return stop();
+    io.signal?.addEventListener("abort", stop, { once: true });
     process.on("SIGINT", stop);
     process.on("SIGTERM", stop);
   });
-  watching.close();
+  // Let a run that is still going finish first, so nothing changes (and no watch.json is written) after we return.
+  await watching.close();
+  stopped = true;
+  queue(() => removeWatchState(hub));
+  await chain;
   return 0;
 }
 

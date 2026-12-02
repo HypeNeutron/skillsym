@@ -123,7 +123,7 @@ ssym open we<Tab>            web-tools
 ssym assign x -a c<Tab>      claude  codex  cursor
 ssym assign x -a claude,c<Tab>   claude,codex  claude,cursor
 ssym status --only m<Tab>    missing
-ssym config <Tab>            add  remove
+ssym config <Tab>            add  remove  open
 ```
 
 What it offers depends on what you are typing:
@@ -226,7 +226,7 @@ registered; rename one of them. A registered skill whose folder you deleted by h
 | `skillsym status [skill...] [-a agents] [--only states] [--all]` | Show links by status: what needs attention, unmanaged skills, news from linked libraries, and a count. `--all` also lists links that are fine; `--only` and names narrow it. |
 | `skillsym check` | Same as `status`, but exits 1 if anything is not in sync (for CI and scripts). |
 | `skillsym sync [skill...] [-a agents] [--dry-run]` | Repair drift, optionally only for those skills or agents. Fixes what it can decide alone and asks about the rest. Also registers skill folders you created in the hub (see [Skills you create in the hub](#skills-you-create-in-the-hub)). |
-| `skillsym watch [-a agents]` | Keep running; register and link skills you create in the hub's skills folder once changes settle for 2 seconds. See [Watch](#watch). |
+| `skillsym watch [-a agents] [--report-only] [--interval sec] [--log file]` | Keep running; fix drift, register and link skills you create in the hub's skills folder, and report what only you can decide, once. See [Watch](#watch). |
 | `skillsym update [skill...] [--dry-run]` | Fetch and update GitHub-tracked and git-backed skills in the hub (backs up existing copies, asks before overwriting local edits, and keeps skills removed upstream). In a terminal it shows `Checking N skills…` and each `fetching …` / `fetched …` on stderr; piped output and `--json` are unchanged. |
 | `skillsym import [--dry-run]` | Move skills found in agents' folders into the hub. |
 | `skillsym import <skill...> [-a agents]` / `import -a <agents>` | Only those skills, or only copies in those agents' folders. Other agents' copies are not compared or touched. |
@@ -256,6 +256,9 @@ Options:
 | `--link` | With `add`: link to your library instead of copying it. |
 | `--upstream <skill>` | With `add`: attach an upstream repo as a watched dependency of `<skill>` without modifying its files. |
 | `--mark-reviewed` | With `update`: advance watched orchestrator upstream commits after inspecting their diff. |
+| `--report-only` | `watch`: change nothing; report what it would repair as `needs you` lines. |
+| `--interval <sec>` | `watch`: full check every `<sec>` seconds (default 600; `0` = only when something changes). |
+| `--log <file>` | `watch`: append its lines to this file in any mode; `--log -` turns the log off. Without a terminal the default is `<hub>/watch.log`. |
 | `-y, --yes` | Never ask. Conflicts are reported and left alone; `remove` and `eject` proceed. |
 | `-g, --global` | User-level skills (the default). |
 | `-p, --project` | Project-level skills: not available yet (see the [Roadmap](#roadmap)). |
@@ -389,11 +392,45 @@ skillsym add https://github.com/owner/repo/tree/main/skills/my-skill
 
 ## Watch
 
-`skillsym watch` watches `<hub>/skills`. About 2 seconds after the changes stop, it registers new skill folders and
-links them to the agents in `-a` or in `newSkills.agents`; it also syncs once when it starts, so skills made while it
-was off are picked up. It never asks: with neither `-a` nor `newSkills.agents`, it prints
-`new skill <name> not registered: set newSkills.agents in config.json or run skillsym sync` once per skill and does
-nothing else. If another skillsym command holds the hub, it tries again shortly. Press Ctrl+C to stop.
+`skillsym watch` keeps the hub and your agents in line while you work. It watches the hub's skills folder, each installed
+agent's skills folder and the `skills-json` files. About 2 seconds after changes stop, and once at start, it syncs;
+it also does a full check every `--interval` seconds (default 600; `0` = only when something changes) in case the
+file system missed an event. It never asks. Press Ctrl+C to stop.
+
+It prints one line per event, each problem once for as long as it lasts:
+
+```
+12:04:10  watching 5 folders (hub + claude, codex, cursor, antigravity) · full check every 10 min
+12:07:31  fixed      web-tools -> claude: link was deleted, re-linked (to stop using web-tools in claude: skillsym remove web-tools -a claude)
+12:15:02  needs you  hillclimb -> antigravity: hub folder deleted; restore it or run `skillsym remove hillclimb`
+12:40:18  resolved   hillclimb -> antigravity
+```
+
+- **fixed**: watch repaired it. A new skill folder in the hub is registered and linked to the agents in `-a` or in
+  `newSkills.agents` (with neither it says `new skill <name> not registered: set newSkills.agents in config.json or run skillsym sync`
+  once and does nothing else). A link that points nowhere, or that an identical copy replaced, is put back. A link
+  skillsym made and you deleted is put back too, and the line tells you how to stop using the skill in that agent.
+- **needs you**: only you can decide, for example a hub folder you deleted for a registered skill, or a link replaced by
+  different content. Watch changes nothing and says it once.
+- **resolved**: that problem is gone.
+
+`--report-only` changes nothing at all: every repair is reported as a `needs you` line (`needs you  web-tools -> claude: link was deleted; would re-link`).
+If another skillsym command holds the hub, watch tries again shortly.
+
+**Log.** Without a terminal (as at login), watch appends every line with an ISO timestamp to `<hub>/watch.log`:
+`2026-12-02T12:15:02.114Z  needs you  hillclimb -> antigravity: hub folder deleted; …`. Past 1 MB the file is renamed
+to `watch.log.1` (one old file is kept). `--log <file>` chooses another file, in any mode; `--log -` turns the log off.
+In a terminal, nothing is logged unless you pass `--log`.
+
+**Status line.** While it runs, watch keeps `<hub>/watch.json` (process id, start, last check, open problems) and deletes it
+when it stops. `skillsym status` then starts with one line, and `status --json` has a `watch` object:
+
+```
+watch: running since 09:12 · last check 2 min ago · 1 needs you (see ~/.skillsym/watch.log)
+watch: not running (last check 3 h ago)
+```
+
+The second form means the process is gone without a clean stop (a crash or a reboot). `check` and its exit codes are unchanged.
 
 To start it at login:
 
