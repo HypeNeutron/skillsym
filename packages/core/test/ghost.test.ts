@@ -10,7 +10,9 @@ import {
   openHub,
   readManifest,
   removeSkills,
+  planSync,
   scanStatus,
+  sync,
   type AgentProfile,
   type Hub,
 } from "../src/index.js";
@@ -76,5 +78,24 @@ describe("ghost skills (manifest entry, hub folder deleted)", () => {
     expect(JSON.stringify(gen)).not.toContain("ghost");
     expect(JSON.stringify(gen)).toContain("alive");
     expect(await listDir(hub.backupsDir)).toEqual([]);
+  });
+
+  it("planSync reports the skills-json ghost like the folder agent, and writes nothing", async () => {
+    const plan = await planSync(hub, { profiles });
+    const ghosts = plan.conflicts.filter((c) => c.skill === "ghost");
+    expect(ghosts.map((c) => c.type)).toEqual(["hub-skill-missing", "hub-skill-missing"]);
+    expect(ghosts.flatMap((c) => c.agents).sort()).toEqual(["antigravity", "claude"]);
+    expect(ghosts.find((c) => c.agents.includes("antigravity"))?.message).toBe('the hub has no folder for "ghost"');
+    expect(plan.conflicts.some((c) => c.skill === "alive")).toBe(false);
+  });
+
+  it("sync leaves antigravity-skills.json untouched for the ghost and keeps the present skill", async () => {
+    const genPath = generatedManifestPath(hub, "antigravity");
+    const before = await fs.readFile(genPath, "utf8");
+    const result = await sync(hub, { profiles });
+    expect(result.conflicts.filter((c) => c.skill === "ghost" && c.agents.includes("antigravity"))).toHaveLength(1);
+    expect(result.actions.filter((a) => a.agents.includes("antigravity"))).toEqual([]);
+    expect(await fs.readFile(genPath, "utf8")).toBe(before);
+    expect(JSON.stringify(JSON.parse(before))).toContain("alive");
   });
 });
