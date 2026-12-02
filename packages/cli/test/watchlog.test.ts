@@ -44,19 +44,18 @@ async function watchWhile(args: string[], during: () => Promise<void>, interacti
     if (event === "SIGINT") added.push(fn);
     return realOn(event as never, fn as never);
   };
-  let done: Promise<number>;
+  let done: Promise<number> | undefined;
   try {
     done = main(["watch", "--interval", "0", ...args], io(interactive));
     await until(() => added.length > 0 && out.some((l) => /watching \d+ folders?/.test(l)));
-  } finally {
     (process as unknown as { on: unknown }).on = realOn;
-  }
-  try {
     await during();
   } finally {
-    expect(added).toHaveLength(1);
-    added[0]!();
+    // Whatever failed above, never leave the watch running: stop it with its own handler.
+    (process as unknown as { on: unknown }).on = realOn;
+    for (const stop of added) stop();
   }
+  expect(added).toHaveLength(1);
   expect(await done).toBe(0);
 }
 
