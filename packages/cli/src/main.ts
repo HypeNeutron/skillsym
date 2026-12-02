@@ -171,7 +171,7 @@ Commands:
   migrate [--dry-run]           Migrate legacy Antigravity config/links to built-in antigravity skills-json delivery
 
 Options:
-  -a, --agent <ids>  Agents: claude, codex, cursor, gemini, antigravity, universal; comma-separated or repeated; '*' = all installed
+  -a, --agent <ids>  Agents: claude, codex, cursor, gemini, antigravity (agy = antigravity), universal; comma-separated or repeated; '*' = all installed
   -s, --skill <name> Skill names (alternative to positional names); '*' = all skills in the hub
                      Names in assign, remove, eject and import may be patterns: 'gcp-*', 'skill-?'
   --only <states>    status, check: only these statuses, comma-separated (synced, covered, missing, ...)
@@ -738,6 +738,13 @@ async function run(argv: string[], io: Io, json: boolean): Promise<ExitCode> {
       if (!skill) throw new SkillsymError("SKILL_NOT_IN_HUB", `No skill named "${rest[0]}" in the hub.`, { skill: rest[0] });
       // A --link skill is edited where it really lives: in the library.
       const folder = skill.mode === "source-link" && skill.source ? skill.source : skill.path;
+      if (!(await isDirectory(folder))) {
+        throw new SkillsymError(
+          "SKILL_NOT_FOUND_AT_PATH",
+          `skill "${skill.name}" is registered but its folder ${folder} is missing. Restore it, or run: skillsym remove ${skill.name}`,
+          { skill: skill.name, path: folder },
+        );
+      }
       if (json) io.stdout(JSON.stringify({ skill: skill.name, path: folder }));
       else io.stdout(folder);
       // Printing only without a terminal, so scripts can use the path.
@@ -1487,7 +1494,7 @@ function formatList(skills: SkillInfo[], indent = "", libraries: string[] = []):
     if (!notes.includes(note)) notes.push(note);
     return `[${notes.indexOf(note) + 1}]`;
   };
-  const lines = skills.map((s) => `${indent}${s.name.padEnd(width)}  ${agentsOf(s).padEnd(agentWidth)}  ${mark(s)}`.trimEnd());
+  const lines = skills.map((s) => `${indent}${s.name.padEnd(width)}  ${agentsOf(s).padEnd(agentWidth)}  ${mark(s)}${s.missing ? " (missing)" : ""}`.trimEnd());
   if (notes.length) lines.push("", ...notes.map((note, i) => `${indent}[${i + 1}] ${note}`));
   return lines.join("\n");
 }
@@ -1575,6 +1582,8 @@ const STATUS_HINT: Record<StatusReport["entries"][number]["status"], string> = {
 const STATUS_ORDER = ["synced", "covered", "missing", "dangling", "replaced", "blocked", "orphaned", "duplicate", "source-missing", "unmanaged", "unregistered"];
 
 function entryHint(e: StatusReport["entries"][number]): string {
+  // A ghost: the hub folder itself is gone, so there is nothing for `sync` to re-link.
+  if (e.status === "dangling" && e.hubMissing) return "the skill's hub folder was deleted; restore it, or run `skillsym remove <skill>`";
   let hint = STATUS_HINT[e.status];
   if (e.delivery === "skills-json") {
     if (e.status === "missing") {
@@ -1707,8 +1716,14 @@ async function runWatch(hub: Hub, agents: string[], io: Io, homedir: string): Pr
   });
   io.stdout(`Watching ${hub.skillsDir}; press Ctrl+C to stop.`);
   await new Promise<void>((resolve) => {
-    process.once("SIGINT", resolve);
-    process.once("SIGTERM", resolve);
+    // Whichever signal stops us, remove both listeners so none is left behind for a later watch.
+    const stop = () => {
+      process.off("SIGINT", stop);
+      process.off("SIGTERM", stop);
+      resolve();
+    };
+    process.on("SIGINT", stop);
+    process.on("SIGTERM", stop);
   });
   watching.close();
   return 0;
