@@ -2068,8 +2068,9 @@ async function runWatch(hub: Hub, agents: string[], io: Io, homedir: string, opt
     process.on("SIGINT", stop);
     process.on("SIGTERM", stop);
   });
+  // Let a run that is still going finish first, so nothing changes (and no watch.json is written) after we return.
+  await watching.close();
   stopped = true;
-  watching.close();
   queue(() => removeWatchState(hub));
   await chain;
   return 0;

@@ -99,6 +99,22 @@ describe("watch.json", () => {
     expect(existsSync(file)).toBe(false);
   }, 40_000);
 
+  it("a run still going when watch stops finishes before watch returns, and watch.json stays gone", async () => {
+    // A link to repair makes the first run do real work; a pre-aborted signal stops watch during it.
+    const profiles = builtinAgents(path.join(root, "user"));
+    await addSkill(hub, await makeSkill(path.join(root, "src"), "foo"));
+    await assignSkills(hub, { skills: ["foo"], agents: ["claude"], profiles });
+    const link = path.join(root, "user", ".claude", "skills", "foo");
+    await fs.rm(link, { recursive: true, force: true });
+    const pre = new AbortController();
+    pre.abort();
+    expect(await main(["watch", "--interval", "0"], io(false, pre.signal))).toBe(0);
+    const linkedAtReturn = existsSync(link);
+    await wait(1500); // anything still running after return would show up now
+    expect(existsSync(link)).toBe(linkedAtReturn);
+    expect(existsSync(path.join(hub.home, "watch.json"))).toBe(false);
+  }, 40_000);
+
   it("lists an open problem with when it started, and drops it once it is resolved", async () => {
     // A registered skill whose hub folder was deleted is a ghost: it stays open until `remove`.
     const profiles = builtinAgents(path.join(root, "user"));

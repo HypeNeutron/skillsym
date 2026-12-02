@@ -73,7 +73,8 @@ export interface WatchDeps {
 export interface Watching {
   /** Resolves when the start-up run has finished. */
   started: Promise<void>;
-  close: () => void;
+  /** Stops watching; resolves once a run that was still going has finished, so nothing changes after it. */
+  close: () => Promise<void>;
 }
 
 const specKey = (s: WatchSpec) => `${s.dir}|${s.recursive}|${s.file ?? ""}`;
@@ -235,6 +236,7 @@ export function startWatching(deps: WatchDeps): Watching {
       intervalTimer = undefined;
       for (const h of handles.values()) h.close();
       handles.clear();
+      return running ?? Promise.resolve();
     },
   };
 }
