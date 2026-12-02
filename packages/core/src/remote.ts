@@ -35,10 +35,36 @@ export interface ParsedRemoteTarget {
 
 export type GitRunner = (args: string[], cwd?: string) => Promise<string>;
 
+/**
+ * What a long-running command is doing, for a front end to show while it waits. Only network work
+ * (clone, fetch, pull) is reported, since that is what can take seconds to minutes.
+ */
+export type ProgressEvent =
+  | { type: "check-start"; skills: number }
+  | { type: "fetch-start"; source: string }
+  | { type: "fetch-done"; source: string; ms: number; ok: boolean };
+export type OnProgress = (event: ProgressEvent) => void;
+
+/** Run `fn` between fetch-start and fetch-done events (fetch-done also on failure, then rethrow). */
+export async function reportFetch<T>(onProgress: OnProgress | undefined, source: string, fn: () => Promise<T>): Promise<T> {
+  if (!onProgress) return fn();
+  onProgress({ type: "fetch-start", source });
+  const started = Date.now();
+  try {
+    const result = await fn();
+    onProgress({ type: "fetch-done", source, ms: Date.now() - started, ok: true });
+    return result;
+  } catch (err) {
+    onProgress({ type: "fetch-done", source, ms: Date.now() - started, ok: false });
+    throw err;
+  }
+}
+
 export interface RemoteSyncOptions {
   git?: GitRunner;
   /** Set false to read an already-cached checkout without contacting upstream. */
   fetch?: boolean;
+  onProgress?: OnProgress;
 }
 
 export interface RemoteSyncResult {
@@ -284,7 +310,7 @@ export async function syncRemoteClone(hub: Hub, target: ParsedRemoteTarget, opti
     await fs.mkdir(hub.tmpDir, { recursive: true });
     const staging = path.join(hub.tmpDir, `clone.${randomBytes(6).toString("hex")}`);
     try {
-      await git(["clone", "--quiet", "--no-checkout", target.url, staging]);
+      await reportFetch(options.onProgress, target.label, () => git(["clone", "--quiet", "--no-checkout", target.url, staging]));
       await renameWithRetry(staging, repoDir);
     } catch (err) {
       await fs.rm(staging, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }).catch(() => {});
@@ -292,7 +318,7 @@ export async function syncRemoteClone(hub: Hub, target: ParsedRemoteTarget, opti
     }
   } else if (options.fetch !== false) {
     await git(["remote", "set-url", "origin", target.url], repoDir);
-    await git(["fetch", "--quiet", "--tags", "--force", "--prune", "origin"], repoDir);
+    await reportFetch(options.onProgress, target.label, () => git(["fetch", "--quiet", "--tags", "--force", "--prune", "origin"], repoDir));
   }
 
   if (target.ref) {
@@ -355,6 +381,8 @@ export interface RemoteAddOptions {
   git?: GitRunner;
   fetch?: boolean;
   lock?: LockOptions;
+  /** Told when the repository is cloned or fetched, so the CLI can show progress. */
+  onProgress?: OnProgress;
 }
 
 export interface RemoteAddResult extends RemoteAddPlan {
@@ -365,7 +393,7 @@ export interface RemoteAddResult extends RemoteAddPlan {
 /** Decide what adding or attaching skills from a remote repository would do. Only touches `<hub>/remotes/` cache. */
 export async function planRemoteAdd(hub: Hub, target: ParsedRemoteTarget, options: RemoteAddOptions = {}): Promise<RemoteAddPlan> {
   const link = Boolean(options.link);
-  const { repoDir, commit } = await syncRemoteClone(hub, target, { git: options.git, fetch: options.fetch });
+  const { repoDir, commit } = await syncRemoteClone(hub, target, { git: options.git, fetch: options.fetch, onProgress: options.onProgress });
   const searchRoot = target.subpath ? path.join(repoDir, target.subpath) : repoDir;
   if (!(await isDirectory(searchRoot))) {
     throw new SkillsymError("SKILL_NOT_FOUND_AT_PATH", `Subpath "${target.subpath}" not found in ${target.label}.`, {
@@ -907,7 +935,7 @@ export async function addRemoteUpstreams(
       throw new SkillsymError("SKILL_NOT_IN_HUB", `No skill named "${hostSkill}" in the hub.`, { skill: hostSkill });
     }
 
-    const { repoDir, commit } = await syncRemoteClone(hub, target, { git: options.git, fetch: options.fetch });
+    const { repoDir, commit } = await syncRemoteClone(hub, target, { git: options.git, fetch: options.fetch, onProgress: options.onProgress });
     const searchRoot = target.subpath ? path.join(repoDir, target.subpath) : repoDir;
     if (!(await isDirectory(searchRoot))) {
       throw new SkillsymError("SKILL_NOT_FOUND_AT_PATH", `Subpath "${target.subpath}" not found in ${target.label}.`, {

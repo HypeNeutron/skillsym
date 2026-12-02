@@ -174,6 +174,8 @@ export {
   type AttachUpstreamResult,
   type GitRunner,
   type RemoteSyncOptions,
+  type ProgressEvent,
+  type OnProgress,
   type RemoteSyncResult,
   type RemoteAddItemType,
   type RemoteAddItem,

@@ -47,6 +47,7 @@ import {
   resolveUpdateConflicts,
   markUpstreamsReviewed,
   type ParsedRemoteTarget,
+  type OnProgress,
   type RemoteAddItem,
   type AttachUpstreamResult,
   type UpdateDecision,
@@ -444,6 +445,7 @@ async function run(argv: string[], io: Io, json: boolean): Promise<ExitCode> {
         const attached = await addRemoteUpstreams(hub, remoteTarget, values.upstream, {
           ...(values.skill?.length ? { skills: values.skill } : {}),
           dryRun: Boolean(values["dry-run"]),
+          onProgress: progressPrinter(io, json),
         });
         if (json) io.stdout(JSON.stringify({ dryRun: Boolean(values["dry-run"]), ...attached }));
         else io.stdout(formatUpstreamAttach(attached, Boolean(values["dry-run"])));
@@ -573,7 +575,13 @@ async function run(argv: string[], io: Io, json: boolean): Promise<ExitCode> {
       if (values["dry-run"] && values["mark-reviewed"]) throw new UsageError("use either --dry-run or --mark-reviewed, not both");
       const skills = values.all ? [] : [...rest, ...(values.skill ?? [])];
       const markReviewed = Boolean(values["mark-reviewed"]);
-      const choice = { profiles, ...(skills.length ? { skills } : {}), ...(markReviewed ? { markReviewed: true } : {}) };
+      const onProgress = progressPrinter(io, json);
+      const choice = {
+        profiles,
+        ...(skills.length ? { skills } : {}),
+        ...(markReviewed ? { markReviewed: true } : {}),
+        ...(onProgress ? { onProgress } : {}),
+      };
       const canAsk = Boolean(io.interactive && io.ask && !json && !values.yes);
       if (values["dry-run"]) {
         const plan = await planUpdate(hub, choice);
@@ -946,6 +954,20 @@ async function addFromLibrary(
   return result.items.some((i) => i.type === "skip") || assigned.some((r) => r.outcome === "blocked") ? 1 : 0;
 }
 
+/**
+ * Progress lines for slow network work (clone, fetch, pull), on stderr so stdout stays the same for
+ * scripts. Only when a person is at the terminal and output is not --json; otherwise undefined, so
+ * nothing changes for pipes and CI.
+ */
+export function progressPrinter(io: Io, json: boolean): OnProgress | undefined {
+  if (!io.interactive || json) return undefined;
+  return (e) => {
+    if (e.type === "check-start") io.stderr(`Checking ${e.skills} skill${e.skills === 1 ? "" : "s"}…`);
+    else if (e.type === "fetch-start") io.stderr(`  fetching ${e.source} …`);
+    else io.stderr(`  ${e.ok ? "fetched" : "could not fetch"} ${e.source} (${(e.ms / 1000).toFixed(1)}s)`);
+  };
+}
+
 /** `add <owner/repo|url>`: sync cached remote clone, copy or link skills into hub, and optionally assign them. */
 async function addFromRemote(
   hub: Hub,
@@ -959,12 +981,12 @@ async function addFromRemote(
   link: boolean,
 ): Promise<ExitCode> {
   if (dryRun) {
-    const plan = await planRemoteAdd(hub, target, { link, ...(skills.length ? { skills } : {}) });
+    const plan = await planRemoteAdd(hub, target, { link, onProgress: progressPrinter(io, json), ...(skills.length ? { skills } : {}) });
     if (json) io.stdout(JSON.stringify({ dryRun: true, ...plan }));
     else io.stdout(formatRemoteAdd(plan.items, target.label, plan.commit, true, link));
     return plan.items.some((i) => i.type === "skip" || i.type === "conflict") ? 1 : 0;
   }
-  const result = await addRemoteSkills(hub, target, { link, profiles, ...(skills.length ? { skills } : {}) });
+  const result = await addRemoteSkills(hub, target, { link, profiles, onProgress: progressPrinter(io, json), ...(skills.length ? { skills } : {}) });
   const assignable = result.items.filter((i) => i.type !== "skip" && i.type !== "conflict").map((i) => i.name);
   const assigned = agents.length && assignable.length ? (await assignSkills(hub, { skills: assignable, agents, profiles })).results : [];
   if (json) io.stdout(JSON.stringify({ dryRun: false, ...result, assigned }));
