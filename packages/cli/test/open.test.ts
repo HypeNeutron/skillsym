@@ -4,7 +4,7 @@ import { fileURLToPath } from "node:url";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { makeSkill, makeTempDir, removeDir } from "../../core/test/helpers.js";
-import { main, type Io } from "../dist/main.js";
+import { main, openerCommand, type Io } from "../dist/main.js";
 
 const BIN = fileURLToPath(new URL("../dist/index.js", import.meta.url));
 
@@ -144,5 +144,32 @@ describe("hint footer", () => {
       expect(run([cmd]).stdout.trimEnd().endsWith(hint), cmd).toBe(true);
       expect(run([cmd, "--json"]).stdout).not.toContain("Open a folder");
     }
+  });
+});
+
+describe("openerCommand: no shell, path stays one argument", () => {
+  const tricky = "C:\Users\a b\hub & calc ^ | x\config.json";
+  it("windows uses explorer with plain arguments, never cmd", () => {
+    expect(openerCommand("win32", "file", tricky)).toEqual({ cmd: "explorer.exe", args: [tricky] });
+    expect(openerCommand("win32", "folder", tricky)).toEqual({ cmd: "explorer.exe", args: [tricky] });
+    expect(openerCommand("win32", "select", tricky)).toEqual({ cmd: "explorer.exe", args: [`/select,${tricky}`] });
+  });
+  it("macOS and Linux keep the path as one argument", () => {
+    expect(openerCommand("darwin", "file", "/a b/&c")).toEqual({ cmd: "open", args: ["/a b/&c"] });
+    expect(openerCommand("darwin", "select", "/a b/&c")).toEqual({ cmd: "open", args: ["-R", "/a b/&c"] });
+    expect(openerCommand("linux", "select", "/a b/&c/x")).toEqual({ cmd: "xdg-open", args: ["/a b/&c"] });
+    expect(openerCommand("linux", "file", "/a b/&c")).toEqual({ cmd: "xdg-open", args: ["/a b/&c"] });
+  });
+});
+
+describe("open <skill> -a <agent> names where the skill is linked", () => {
+  it("lists the agents it is linked into", () => {
+    const r = run(["open", "ag-skill", "-a", "claude"]);
+    expect(r.stderr).toContain("it is linked into antigravity");
+    expect(r.stderr).toContain("skillsym open ag-skill -a antigravity");
+  });
+  it("says so when it is assigned to no agent", async () => {
+    expect(run(["add", await makeSkill(path.join(root, "src"), "loose")]).code).toBe(0);
+    expect(run(["open", "loose", "-a", "claude"]).stderr).toContain("assigned to no agent");
   });
 });

@@ -756,8 +756,10 @@ ${OPEN_HINT}`);
           const report = await scanStatus(hub, { profiles });
           const entry = report.entries.find((e) => e.skill === name && e.agents.includes(agent!.id) && e.status !== "orphaned");
           if (!entry || entry.status === "covered" || entry.status === "missing") {
+            const linked = [...new Set(report.entries.filter((e) => e.skill === name && e.status !== "covered" && e.status !== "missing" && e.status !== "orphaned").flatMap((e) => e.agents))];
             const via = entry?.coveredBy ? `; ${agent!.id} loads it from ${entry.coveredBy.dir} (${entry.coveredBy.agents.join(", ")})` : "";
-            throw new UsageError(`skill "${name}" is not linked into ${agent!.id}${via}. Open that folder with: skillsym open ${name} -a ${entry?.coveredBy?.agents[0] ?? "<agent>"}`);
+            const where = linked.length ? `it is linked into ${linked.join(", ")}. Open one with: skillsym open ${name} -a ${linked[0]}` : "it is assigned to no agent";
+            throw new UsageError(`skill "${name}" is not linked into ${agent!.id}${via}; ${where}`);
           }
           const target = file ?? entry.path;
           if (json) io.stdout(JSON.stringify({ skill: name, agent: agent!.id, path: target }));
@@ -1400,25 +1402,32 @@ function openEditor(io: Io, dir: string): boolean {
 function openFolder(io: Io, dir: string, select = false): void {
   // Selecting an entry is the file manager's job; an editor has nothing to select.
   if (!select && openEditor(io, dir)) return;
-  const win = process.platform === "win32";
-  const mac = process.platform === "darwin";
-  // Linux has no select: open the folder that holds the entry.
-  const [opener, args] = select
-    ? win ? ["explorer", [`/select,${dir}`]] : mac ? ["open", ["-R", dir]] : ["xdg-open", [path.dirname(dir)]]
-    : [win ? "explorer" : mac ? "open" : "xdg-open", [dir]];
-  launch(opener as string, args as string[]);
+  const { cmd, args } = openerCommand(process.platform, select ? "select" : "folder", dir);
+  launch(cmd, args);
 }
 
 /** Open a file in $VISUAL or $EDITOR, or the system's default app for it. */
 function openFile(io: Io, file: string): void {
   if (openEditor(io, file)) return;
-  if (process.platform === "win32") launch("cmd", ["/c", "start", '""', file], true);
-  else launch(process.platform === "darwin" ? "open" : "xdg-open", [file]);
+  const { cmd, args } = openerCommand(process.platform, "file", file);
+  launch(cmd, args);
 }
 
-function launch(command: string, args: string[], verbatim = false): void {
+/**
+ * The program and arguments that open a path. Never a shell: the path is one argument, so spaces and
+ * characters like & | ^ in it cannot start another command. On Windows explorer.exe opens a file with its
+ * default app; "/select,<path>" is one argument (Node quotes it whole when it has spaces, which explorer accepts).
+ * Linux has no select: it opens the folder that holds the entry.
+ */
+export function openerCommand(platform: string, kind: "folder" | "file" | "select", target: string): { cmd: string; args: string[] } {
+  if (platform === "win32") return { cmd: "explorer.exe", args: [kind === "select" ? `/select,${target}` : target] };
+  if (platform === "darwin") return { cmd: "open", args: kind === "select" ? ["-R", target] : [target] };
+  return { cmd: "xdg-open", args: [kind === "select" ? path.dirname(target) : target] };
+}
+
+function launch(command: string, args: string[]): void {
   try {
-    spawn(command, args, { detached: true, stdio: "ignore", windowsHide: true, windowsVerbatimArguments: verbatim })
+    spawn(command, args, { detached: true, stdio: "ignore", windowsHide: true })
       .on("error", () => {})
       .unref();
   } catch {
