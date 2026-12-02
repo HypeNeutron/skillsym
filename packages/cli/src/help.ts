@@ -300,21 +300,30 @@ Examples:
 
   watch: `Usage: skillsym watch [options]
 
-Keep running and watch the hub's skills folder. A skill folder you create there is registered and linked to your agents
-about 2 seconds after the changes stop; one sync also runs at start, which catches skills made while watch was off.
-It never asks: new skills go to the agents in -a, or in config.json's newSkills.agents. With neither, it prints one
-line per new skill and leaves it alone. If another skillsym command holds the hub, it tries again shortly.
+Keep running and watch the hub's skills folder, each installed agent's skills folder and the skills-json files.
+About 2 seconds after changes stop, it syncs: a skill folder you create in the hub is registered and linked, a link
+that was deleted or points nowhere is put back. One sync also runs at start and then every --interval seconds.
+It never asks. Lines it prints:
+  fixed      <skill> -> <agent>: what it repaired
+  needs you  <skill> -> <agent>: what only you can decide (a hub folder deleted, a link replaced by other content);
+             said once while the problem lasts
+  resolved   <skill> -> <agent>: the problem is gone
+New skills go to the agents in -a, or in config.json's newSkills.agents; with neither, watch says so once and leaves
+them alone. If another skillsym command holds the hub, it tries again shortly.
 Press Ctrl+C to stop. To start it at login, see the README.
 
 Options:
   -a, --agent <ids>  Link new skills to these agents (and only sync these); '*' = every installed agent
                      ids: claude, codex, cursor, gemini, antigravity (agy), universal
+  --report-only      Change nothing: report what watch would repair as "needs you" lines
+  --interval <sec>   Full check every <sec> seconds (default 600; 0 = only when something changes)
 
 watch takes no --dry-run, --json or -y.
 
 Examples:
   skillsym watch
-  skillsym watch -a claude,codex`,
+  skillsym watch -a claude,codex
+  skillsym watch --report-only --interval 60`,
 
   migrate: `Usage: skillsym migrate [options]
 
