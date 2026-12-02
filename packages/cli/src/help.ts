@@ -64,13 +64,25 @@ Examples:
   skillsym list
   skillsym list -a codex`,
 
-  open: `Usage: skillsym open <skill>
+  open: `Usage: skillsym open [<skill>] [-a <agent>]
 
-Print a skill's folder and open it in $VISUAL or $EDITOR, or your file manager if neither is set. A --link skill
-opens in your library, where it really lives. Without a terminal it only prints the path.
+Print a folder and open it: in $VISUAL or $EDITOR, or your file manager if neither is set. Without a terminal, or
+with --json, it only prints the path.
+
+  open                    The hub's skills folder
+  open <skill>            The skill's hub folder. A --link skill opens in your library, where it really lives
+  open -a <agent>         The agent's skills folder (a skills-json agent: the folder holding its skills.json)
+  open <skill> -a <agent> The agent's folder with that skill's entry selected in your file manager
+
+Options:
+  -a, --agent <id>   One agent only (a list or '*' is refused)
+                     ids: claude, codex, cursor, gemini, antigravity (agy), universal
 
 Examples:
-  skillsym open research`,
+  skillsym open
+  skillsym open research
+  skillsym open -a claude
+  skillsym open research -a codex`,
 
   status: `Usage: skillsym status [skill...] [options]
 
@@ -266,12 +278,14 @@ Examples:
 Open a new terminal afterwards. Your shell files are only changed by the command you run. In PowerShell, create $PROFILE first if
 you have none, and your execution policy must allow it to run.`,
 
-  config: `Usage: skillsym config [add <id> <folder> | remove <id>]
+  config: `Usage: skillsym config [add <id> <folder> | remove <id> | open]
 
 Without arguments, show the config file's location and every agent with its skills folder.
 
   config add <id> <folder>  Add an agent. A folder may start with ~; a relative one is taken from where you are
   config remove <id>        Take an agent out; refused while skills are assigned to it. Its files are not touched
+  config open               Open the config file in $VISUAL or $EDITOR, else your default app (created if missing).
+                            Without a terminal, or with --json, it only prints the path
 
 To change a folder, or to set other fields such as alsoReads, edit the config file.
 
@@ -281,25 +295,38 @@ To change a folder, or to set other fields such as alsoReads, edit the config fi
 Examples:
   skillsym config
   skillsym config add windsurf ~/.windsurf/skills
-  skillsym config remove windsurf`,
+  skillsym config remove windsurf
+  skillsym config open`,
 
   watch: `Usage: skillsym watch [options]
 
-Keep running and watch the hub's skills folder. A skill folder you create there is registered and linked to your agents
-about 2 seconds after the changes stop; one sync also runs at start, which catches skills made while watch was off.
-It never asks: new skills go to the agents in -a, or in config.json's newSkills.agents. With neither, it prints one
-line per new skill and leaves it alone. If another skillsym command holds the hub, it tries again shortly.
+Keep running and watch the hub's skills folder, each installed agent's skills folder and the skills-json files.
+About 2 seconds after changes stop, it syncs: a skill folder you create in the hub is registered and linked, a link
+that was deleted or points nowhere is put back. One sync also runs at start and then every --interval seconds.
+It never asks. Lines it prints:
+  fixed      <skill> -> <agent>: what it repaired
+  needs you  <skill> -> <agent>: what only you can decide (a hub folder deleted, a link replaced by other content);
+             said once while the problem lasts
+  resolved   <skill> -> <agent>: the problem is gone
+New skills go to the agents in -a, or in config.json's newSkills.agents; with neither, watch says so once and leaves
+them alone. If another skillsym command holds the hub, it tries again shortly.
+Without a terminal it also appends every line, with an ISO timestamp, to <hub>/watch.log (renamed to watch.log.1 past
+1 MB), and it keeps <hub>/watch.json up to date; "skillsym status" reads that file and starts with a "watch:" line.
 Press Ctrl+C to stop. To start it at login, see the README.
 
 Options:
   -a, --agent <ids>  Link new skills to these agents (and only sync these); '*' = every installed agent
                      ids: claude, codex, cursor, gemini, antigravity (agy), universal
+  --report-only      Change nothing: report what watch would repair as "needs you" lines
+  --interval <sec>   Full check every <sec> seconds (default 600; 0 = only when something changes)
+  --log <file>       Append lines to this file (any mode); '-' = no log. Default: <hub>/watch.log without a terminal
 
 watch takes no --dry-run, --json or -y.
 
 Examples:
   skillsym watch
-  skillsym watch -a claude,codex`,
+  skillsym watch -a claude,codex
+  skillsym watch --report-only --interval 60`,
 
   migrate: `Usage: skillsym migrate [options]
 

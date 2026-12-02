@@ -322,7 +322,6 @@ describe("skillsym CLI", () => {
     for (const args of [
       ["assign", "-a", "claude"],
       ["remove"],
-      ["open"],
       ["open", "nope"],
       ["assign", "nope", "-a", "claude"],
       ["assign", "nope-*", "-a", "claude"],
@@ -340,7 +339,7 @@ describe("skillsym CLI", () => {
 
     // Unrelated errors do not, and --json keeps a single object.
     expect(run(["assign", "coding"]).stderr).not.toContain("Skills in the hub:");
-    const asJson = run(["open", "--json"]);
+    const asJson = run(["open", "nope", "--json"]);
     expect(asJson.stderr).not.toContain("Skills in the hub:");
     expect(JSON.parse(asJson.stdout).error).toBeDefined();
   });
@@ -638,7 +637,7 @@ describe("skillsym CLI", () => {
     run(["add", await makeSkill(path.join(root, "src"), "coding")]);
     expect(run(["open", "coding"]).stdout.trim()).toBe(path.join(home, "skills", "coding"));
     expect(run(["open", "nope"]).code).toBe(2);
-    expect(run(["open"]).code).toBe(2);
+    expect(run(["open", "coding", "extra"]).code).toBe(2);
 
     const library = path.join(root, "lib");
     const linked = await makeSkill(library, "linked");

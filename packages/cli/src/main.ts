@@ -1,14 +1,15 @@
 import { spawn } from "node:child_process";
-import { lstatSync, readFileSync, watch as fsWatch } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, lstatSync, readFileSync, renameSync, rmSync, statSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { parseArgs } from "node:util";
-import { startWatching, type WatchRun } from "./watch.js";
+import { DEFAULT_INTERVAL_SEC, formatWatchEvent, fsWatcher, resolveWatchTargets, startWatching, type WatchFix, type WatchProblem, type WatchRun } from "./watch.js";
 import { complete, completionScript, COMPLETION_SHELLS } from "./completion.js";
 import { commandHelp } from "./help.js";
 import {
   addSkill,
   assignSkills,
+  ensureConfig,
   isAgentInstalled,
   resolveAgents,
   loadProfiles,
@@ -16,6 +17,11 @@ import {
   listSkills,
   openHub,
   hubPaths,
+  readWatchStatus,
+  removeWatchState,
+  writeWatchState,
+  type WatchOpenProblem,
+  type WatchStatus,
   resolveHubHome,
   choicesFor,
   isValidSkillName,
@@ -114,6 +120,8 @@ export interface Io {
   interactive?: boolean;
   /** Ask one question and return the typed answer. Rejects with PromptCancelled on Ctrl+C or end of input. */
   ask?: (question: string) => Promise<string>;
+  /** Stops a long-running command (`watch`) like Ctrl+C does; for callers that run the CLI in-process. */
+  signal?: AbortSignal;
 }
 
 /** The user pressed Ctrl+C (or input ended) at a question: nothing they answered is applied. */
@@ -142,7 +150,8 @@ Commands:
                                 count. --all also lists links that are fine (synced, covered); --only lists these
                                 statuses, comma-separated; names and -a narrow it to those skills and agents
   check                         Same as status, but exit 1 if anything is not synced (for CI and scripts)
-  watch [-a <agents>]           Keep running: register and link skills you create in the hub's skills folder
+  watch [-a <agents>]           Keep running: repair drift and register new skills; what needs you is reported once
+                                ([--report-only] changes nothing; [--interval <sec>] sets the full check; [--log <file>])
   sync [skill...] [-a <agents>] [--dry-run]
                                 Make the agents' folders match the manifest (with names or -a, only those);
                                 asks about conflicts
@@ -179,6 +188,9 @@ Options:
                      add: every installed agent; remove: every skill;
                      status, check: list every link
   -dr, --dry-run     Show what would change without changing anything
+  --report-only      watch: change nothing, report what it would repair
+  --interval <sec>   watch: full check every <sec> seconds (default 600; 0 = only when something changes)
+  --log <file>       watch: log file (default <hub>/watch.log without a terminal; '-' = no log)
   --link             With add: link to your library instead of copying (the library stays the source of truth)
   --upstream <skill> With add: watch a repo for an existing orchestrator skill without editing its files
   --mark-reviewed    With update: mark watched orchestrator upstream changes as reviewed
@@ -213,12 +225,12 @@ export const COMMAND_OPTIONS: Record<string, string[]> = {
   rm: ["agent", "skill", "all", "dry-run", "yes"],
   eject: ["agent", "skill", "dry-run", "yes"],
   config: [],
-  open: [],
+  open: ["agent"],
   completion: [],
   lib: ["dry-run", "yes"],
   library: ["dry-run", "yes"],
   migrate: ["dry-run", "yes"],
-  watch: ["agent"],
+  watch: ["agent", "report-only", "interval", "log"],
 };
 const GLOBAL_OPTIONS = ["json", "help", "version", "global", "project"];
 
@@ -490,8 +502,12 @@ async function run(argv: string[], io: Io, json: boolean): Promise<ExitCode> {
       const ids = agents.length ? (await resolveAgents(agents, profiles)).map((a) => a.id) : undefined;
       const skills = (await listSkills(hub)).filter((s) => !ids || s.agents.some((a) => ids.includes(a)));
       if (json) io.stdout(JSON.stringify({ skills }));
-      else if (ids && !skills.length) io.stdout(`No skills assigned to ${ids.join(", ")}.`);
-      else io.stdout(formatList(skills, "", (await readManifest(hub.manifestPath)).libraries));
+      else if (ids && !skills.length) io.stdout(`No skills assigned to ${ids.join(", ")}.
+
+${OPEN_HINT}`);
+      else io.stdout(`${formatList(skills, "", (await readManifest(hub.manifestPath)).libraries)}
+
+${OPEN_HINT}`);
       return 0;
     }
     case "status":
@@ -517,14 +533,18 @@ async function run(argv: string[], io: Io, json: boolean): Promise<ExitCode> {
       };
       // What is clean depends on what was asked about; a report on everything keeps its library checks.
       if (filtered || only.length) view.clean = view.entries.every((e) => e.status === "synced" || e.status === "covered") && !view.unregistered.length;
-      if (json) io.stdout(JSON.stringify(view));
+      const watchStatus = command === "status" ? await readWatchStatus(hub) : null;
+      if (json) io.stdout(JSON.stringify(watchStatus ? { ...view, watch: watchStatus } : view));
       else {
+        if (watchStatus) io.stdout(formatWatchLine(watchStatus));
         io.stdout(formatStatus(view, Boolean(values.all) || only.length > 0, filtered || only.length > 0));
         // It just said "assign <skill>": show which.
         if (!report.entries.length && !filtered && !only.length) {
           const inHub = await listSkills(hub);
           if (inHub.length) io.stdout(skillChoices(inHub));
         }
+        if (command === "status") io.stdout(`
+${OPEN_HINT}`);
       }
       return command === "check" && !view.clean ? 1 : 0;
     }
@@ -733,7 +753,51 @@ async function run(argv: string[], io: Io, json: boolean): Promise<ExitCode> {
       return report.results.some((r) => r.outcome === "failed") ? 2 : 0;
     }
     case "open": {
-      if (rest.length !== 1) throw new MissingSkillName("open takes one skill name: skillsym open <skill>");
+      if (rest.length > 1) throw new MissingSkillName("open takes at most one skill name: skillsym open [<skill>] [-a <agent>]");
+      const requested = (values.agent ?? []).flatMap((a) => a.split(",")).map((a) => a.trim()).filter(Boolean);
+      if (requested.length > 1 || requested.includes("*")) {
+        throw new UsageError("open takes one agent: skillsym open [<skill>] -a <agent>");
+      }
+      // Printing only without a terminal, so scripts can use the path.
+      const launch = io.interactive && !json;
+      if (requested.length) {
+        const [agent] = await resolveAgents(requested, profiles);
+        const file = agent!.skillsJsonPath;
+        const folder = file ? path.dirname(file) : agent!.skillsDir;
+        if (rest.length) {
+          const name = rest[0]!;
+          const report = await scanStatus(hub, { profiles });
+          const entry = report.entries.find((e) => e.skill === name && e.agents.includes(agent!.id) && e.status !== "orphaned");
+          if (!entry || entry.status === "covered" || entry.status === "missing") {
+            const linked = [...new Set(report.entries.filter((e) => e.skill === name && e.status !== "covered" && e.status !== "missing" && e.status !== "orphaned").flatMap((e) => e.agents))];
+            const via = entry?.coveredBy ? `; ${agent!.id} loads it from ${entry.coveredBy.dir} (${entry.coveredBy.agents.join(", ")})` : "";
+            const where = linked.length ? `it is linked into ${linked.join(", ")}. Open one with: skillsym open ${name} -a ${linked[0]}` : "it is assigned to no agent";
+            throw new UsageError(`skill "${name}" is not linked into ${agent!.id}${via}; ${where}`);
+          }
+          const target = file ?? entry.path;
+          if (json) io.stdout(JSON.stringify({ skill: name, agent: agent!.id, path: target }));
+          else io.stdout(target);
+          if (launch) openFolder(io, target, true);
+          return 0;
+        }
+        if (!(await isDirectory(folder))) {
+          throw new SkillsymError("SKILL_NOT_FOUND_AT_PATH", `${agent!.id}'s folder ${folder} is not there yet; link a skill into it first: skillsym assign <skill> -a ${agent!.id}`, { agent: agent!.id, path: folder });
+        }
+        if (json) io.stdout(JSON.stringify({ agent: agent!.id, path: folder, ...(file ? { file } : {}) }));
+        else io.stdout(file ? `${folder}
+${file}` : folder);
+        if (launch) openFolder(io, folder);
+        return 0;
+      }
+      if (!rest.length) {
+        if (!(await isDirectory(hub.skillsDir))) {
+          throw new SkillsymError("SKILL_NOT_FOUND_AT_PATH", `The hub folder ${hub.skillsDir} is not there yet; run: skillsym init`, { path: hub.skillsDir });
+        }
+        if (json) io.stdout(JSON.stringify({ path: hub.skillsDir }));
+        else io.stdout(hub.skillsDir);
+        if (launch) openFolder(io, hub.skillsDir);
+        return 0;
+      }
       const skill = (await listSkills(hub)).find((s) => s.name === rest[0]);
       if (!skill) throw new SkillsymError("SKILL_NOT_IN_HUB", `No skill named "${rest[0]}" in the hub.`, { skill: rest[0] });
       // A --link skill is edited where it really lives: in the library.
@@ -836,7 +900,17 @@ async function run(argv: string[], io: Io, json: boolean): Promise<ExitCode> {
         else io.stdout(`Removed agent "${id}" from ${hub.configPath}. Files in its skills folder were not touched.`);
         return 0;
       }
-      if (rest.length) throw new UsageError(`Unknown config command "${rest[0]}". Use: skillsym config, config add <id> <folder>, config remove <id>`);
+      if (rest[0] === "open") {
+        if (rest.length > 1) throw new UsageError("config open takes no arguments: skillsym config open");
+        // Create the starter file so there is something to edit (an existing file is never touched).
+        mkdirSync(path.dirname(hub.configPath), { recursive: true });
+        await ensureConfig(hub.configPath);
+        if (json) io.stdout(JSON.stringify({ path: hub.configPath }));
+        else io.stdout(hub.configPath);
+        if (io.interactive && !json) openFile(io, hub.configPath);
+        return 0;
+      }
+      if (rest.length) throw new UsageError(`Unknown config command "${rest[0]}". Use: skillsym config, config add <id> <folder>, config remove <id>, config open`);
       const customIds = new Set((await readConfig(hub.configPath)).agents.map((a) => a.id));
       const rows = await Promise.all(
         profiles.map(async (p) => ({
@@ -855,8 +929,14 @@ async function run(argv: string[], io: Io, json: boolean): Promise<ExitCode> {
     }
     case "watch": {
       if (json) throw new UsageError("watch does not take --json: it prints a line per event until you press Ctrl+C");
-      if (rest.length) throw new UsageError("watch takes no names: skillsym watch [-a <agents>]");
-      return runWatch(hub, agents, io, userHome(io.env));
+      if (rest.length) throw new UsageError("watch takes no names: skillsym watch [-a <agents>] [--report-only] [--interval <sec>] [--log <file>]");
+      const rawInterval = values.interval;
+      if (rawInterval !== undefined && !/^\d+$/.test(rawInterval)) throw new UsageError(`--interval takes whole seconds (0 = no full check), not "${rawInterval}"`);
+      return runWatch(hub, agents, io, userHome(io.env), {
+        reportOnly: Boolean(values["report-only"]),
+        intervalSec: rawInterval === undefined ? DEFAULT_INTERVAL_SEC : Number(rawInterval),
+        ...(values.log === undefined ? {} : { log: values.log }),
+      });
     }
     case "migrate": {
       if (rest.length) throw new UsageError("migrate takes no positional arguments: skillsym migrate [--dry-run] [-y]");
@@ -1321,15 +1401,86 @@ function mergeInstructions(skill: string, dir: string, conflicted: string[], bin
   return lines;
 }
 
-/** Open $EDITOR (or $VISUAL) on the merge folder without waiting for it. Returns whether it was launched. */
+/** Open $EDITOR (or $VISUAL) on a path without waiting for it. Returns whether it was launched. */
 function openEditor(io: Io, dir: string): boolean {
   const editor = io.env.VISUAL || io.env.EDITOR;
   if (!editor) return false;
+  const lookup = { env: { PATH: io.env.PATH ?? process.env.PATH, PATHEXT: io.env.PATHEXT ?? process.env.PATHEXT }, exists: (p: string) => existsSync(p) };
+  return launchEditor(
+    editor,
+    dir,
+    process.platform,
+    (cmd, args, opts) => {
+      spawn(cmd, args, opts)
+        .on("error", () => {})
+        .unref();
+    },
+    lookup,
+  );
+}
+
+/** Split an editor setting such as `code --wait` or `"C:\Program Files\x\ed.exe" -w` into its words. No escapes: backslashes stay. */
+export function parseEditorCommand(value: string): string[] {
+  const words: string[] = [];
+  let word = "";
+  let quote = "";
+  let has = false;
+  for (const ch of value) {
+    if (quote) {
+      if (ch === quote) quote = "";
+      else word += ch;
+    } else if (ch === '"' || ch === "'") {
+      quote = ch;
+      has = true;
+    } else if (/\s/.test(ch)) {
+      if (has || word) words.push(word);
+      word = "";
+      has = false;
+    } else word += ch;
+  }
+  if (has || word) words.push(word);
+  return words;
+}
+
+/** The file a Windows command name stands for: its own path, or the first PATH folder holding name + a PATHEXT extension. */
+function resolveWindowsCommand(name: string, lookup: { env: { PATH?: string | undefined; PATHEXT?: string | undefined }; exists: (file: string) => boolean }): string | undefined {
+  const exts = (lookup.env.PATHEXT || ".COM;.EXE;.BAT;.CMD").split(";").filter(Boolean);
+  const hasExt = path.win32.extname(name) !== "";
+  const named = (base: string) => {
+    if (hasExt) return lookup.exists(base) ? base : undefined;
+    return exts.map((e) => base + e).find((f) => lookup.exists(f));
+  };
+  if (/[\\/]/.test(name)) return named(path.win32.normalize(name));
+  for (const dir of (lookup.env.PATH ?? "").split(";").filter(Boolean)) {
+    const found = named(path.win32.join(dir, name));
+    if (found) return found;
+  }
+  return undefined;
+}
+
+/**
+ * Start the editor on `target` with no shell: the path is one argument, so $(...), backticks, %VAR% and & stay text.
+ * A Windows .cmd/.bat editor (such as `code`) cannot start without a shell, so it returns false and the caller
+ * uses the system opener instead.
+ */
+export function launchEditor(
+  editor: string,
+  target: string,
+  platform: string,
+  start: (cmd: string, args: string[], opts: { detached: true; stdio: "ignore"; shell: false; windowsHide: true }) => void,
+  lookup: { env: { PATH?: string | undefined; PATHEXT?: string | undefined }; exists: (file: string) => boolean } = { env: process.env, exists: existsSync },
+): boolean {
+  const [word, ...args] = parseEditorCommand(editor);
+  if (!word) return false;
+  let cmd = word;
+  if (platform === "win32") {
+    // Without a shell Node cannot find `code` (really code.cmd) or run a script: find the real file first.
+    const found = resolveWindowsCommand(word, lookup);
+    if (!found || !/\.(exe|com)$/i.test(found)) return false;
+    cmd = found;
+  }
   try {
-    // The shell joins arguments with spaces, so a path containing one must be quoted here.
-    spawn(editor, [`"${dir}"`], { detached: true, stdio: "ignore", shell: true })
-      .on("error", () => {})
-      .unref();
+    start(cmd, [...args, target], { detached: true, stdio: "ignore", shell: false, windowsHide: true });
     return true;
   } catch {
     // Opening an editor is a convenience; the printed instructions are enough.
@@ -1338,11 +1489,35 @@ function openEditor(io: Io, dir: string): boolean {
 }
 
 /** Open a folder in the user's editor, or the system's file manager if they have not set one. */
-function openFolder(io: Io, dir: string): void {
-  if (openEditor(io, dir)) return;
-  const opener = process.platform === "win32" ? "explorer" : process.platform === "darwin" ? "open" : "xdg-open";
+function openFolder(io: Io, dir: string, select = false): void {
+  // Selecting an entry is the file manager's job; an editor has nothing to select.
+  if (!select && openEditor(io, dir)) return;
+  const { cmd, args } = openerCommand(process.platform, select ? "select" : "folder", dir);
+  launch(cmd, args);
+}
+
+/** Open a file in $VISUAL or $EDITOR, or the system's default app for it. */
+function openFile(io: Io, file: string): void {
+  if (openEditor(io, file)) return;
+  const { cmd, args } = openerCommand(process.platform, "file", file);
+  launch(cmd, args);
+}
+
+/**
+ * The program and arguments that open a path. Never a shell: the path is one argument, so spaces and
+ * characters like & | ^ in it cannot start another command. On Windows explorer.exe opens a file with its
+ * default app; "/select,<path>" is one argument (Node quotes it whole when it has spaces, which explorer accepts).
+ * Linux has no select: it opens the folder that holds the entry.
+ */
+export function openerCommand(platform: string, kind: "folder" | "file" | "select", target: string): { cmd: string; args: string[] } {
+  if (platform === "win32") return { cmd: "explorer.exe", args: [kind === "select" ? `/select,${target}` : target] };
+  if (platform === "darwin") return { cmd: "open", args: kind === "select" ? ["-R", target] : [target] };
+  return { cmd: "xdg-open", args: [kind === "select" ? path.dirname(target) : target] };
+}
+
+function launch(command: string, args: string[]): void {
   try {
-    spawn(opener, [dir], { detached: true, stdio: "ignore" })
+    spawn(command, args, { detached: true, stdio: "ignore", windowsHide: true })
       .on("error", () => {})
       .unref();
   } catch {
@@ -1457,6 +1632,9 @@ function parseCommandLine(argv: string[]) {
         link: { type: "boolean" },
         upstream: { type: "string" },
         "mark-reviewed": { type: "boolean" },
+        "report-only": { type: "boolean" },
+        interval: { type: "string" },
+        log: { type: "string" },
         continue: { type: "boolean" },
         abort: { type: "boolean" },
         yes: { type: "boolean", short: "y" },
@@ -1563,8 +1741,11 @@ function formatConfig(
     }),
     "",
     "Add an agent with `skillsym config add <id> <folder>`; to change a folder, edit the config file (see the README).",
+    "Edit the config file now: `skillsym config open`.",
   ].join("\n");
 }
+
+const OPEN_HINT = "Open a folder: skillsym open [<skill>] [-a <agent>]";
 
 const STATUS_HINT: Record<StatusReport["entries"][number]["status"], string> = {
   synced: "",
@@ -1688,44 +1869,210 @@ function formatStatus(report: StatusReport, showAll: boolean, filtered: boolean)
   return lines.join("\n").replace(/\n{3,}/g, "\n\n").trimStart();
 }
 
-/** Run `skillsym watch` until Ctrl+C. Never asks: new skills go to -a, or to config.json's newSkills.agents. */
-async function runWatch(hub: Hub, agents: string[], io: Io, homedir: string): Promise<ExitCode> {
-  const run = async (): Promise<WatchRun> => {
+export interface WatchRunOptions {
+  agents: string[];
+  reportOnly: boolean;
+  homedir: string;
+}
+
+const FIX_TEXT: Record<SyncAction["type"], string> = {
+  link: "linked",
+  relink: "link pointed at a missing folder, re-linked",
+  "replace-identical": "an identical copy replaced the link, link restored (copy backed up)",
+  "unlink-orphan": "link no longer assigned, removed",
+  "unlink-duplicate": "duplicate link removed",
+  forget: "link was gone, stopped tracking it",
+  record: "existing link recorded",
+  "update-manifest": "skills-json manifest updated",
+  "unlink-manifest": "skills-json manifest removed",
+};
+
+/** One problem per agent the conflict names (one with no agent when it names none). */
+function conflictProblems(c: SyncConflict, reportOnly: boolean): WatchProblem[] {
+  const message =
+    c.type === "hub-skill-missing"
+      ? `hub folder deleted; restore it or run \`skillsym remove ${c.skill}\``
+      : c.type === "missing-owned" && reportOnly
+        ? "link was deleted; would re-link"
+        : c.message;
+  return (c.agents.length ? c.agents : [""]).map((agent) => ({ skill: c.skill, agent, kind: c.type, message }));
+}
+
+function unregisteredProblems(list: { name: string; reason?: string }[]): WatchProblem[] {
+  return list.map((u) => ({
+    skill: u.name,
+    agent: "",
+    kind: u.reason ?? "unregistered",
+    message:
+      u.reason === "name-mismatch"
+        ? "new skill not registered: its SKILL.md name differs from the folder name"
+        : "new skill not registered: set newSkills.agents in config.json or run `skillsym sync`",
+  }));
+}
+
+/**
+ * One watch run, never asking. It applies sync and puts back links skillsym made that were deleted (that is
+ * what watch is for); everything else sync leaves alone is reported. With reportOnly nothing is applied.
+ */
+export function makeWatchRun(hub: Hub, options: WatchRunOptions): () => Promise<WatchRun> {
+  return async () => {
+    const { agents, reportOnly, homedir } = options;
     const choice: SyncOptions = { profiles: await loadProfiles(hub, homedir), ...(agents.length ? { agents } : {}) };
     // -a names the agents for new skills too; without it the saved newSkills.agents decides.
     if (agents.length) {
       const preview = await planSync(hub, choice);
       choice.newSkillAgents = Object.fromEntries(preview.unregistered.filter((u) => !u.reason).map((u) => [u.name, agents]));
     }
-    const result = await sync(hub, choice);
-    const lines = result.registrations.map((r) => `registered ${r.skill} -> ${r.agents.join(", ")}`);
-    for (const r of result.results) {
-      lines.push(r.ok ? `${ACTION_TEXT[r.type][1]} ${r.skill} -> ${r.agents.join(", ") || "(unassigned)"}` : `FAILED ${r.skill}: ${r.error}`);
+    const fixed: WatchFix[] = [];
+    const problems: WatchProblem[] = [];
+    if (reportOnly) {
+      const plan = await planSync(hub, choice);
+      for (const r of plan.registrations) problems.push({ skill: r.skill, agent: r.agents.join(", "), kind: "would-register", message: "would register and link the new skill" });
+      for (const a of plan.actions) {
+        for (const agent of a.agents.length ? a.agents : [""]) problems.push({ skill: a.skill, agent, kind: `would-${a.type}`, message: ACTION_TEXT[a.type][0] });
+      }
+      for (const c of plan.conflicts) problems.push(...conflictProblems(c, true));
+      problems.push(...unregisteredProblems(plan.unregistered));
+      return { fixed, problems };
     }
-    for (const c of result.conflicts) lines.push(`CONFLICT ${c.skill}: ${c.message}; run \`skillsym sync\` to decide`);
-    return { lines, unregistered: result.unregistered };
+    const result = await sync(hub, choice);
+    for (const r of result.registrations) fixed.push({ skill: r.skill, agent: r.agents.join(", "), what: "new skill registered and linked" });
+    for (const r of result.results) {
+      const agent = r.agents.join(", ");
+      if (r.ok) fixed.push({ skill: r.skill, agent, what: FIX_TEXT[r.type] });
+      else problems.push({ skill: r.skill, agent, kind: "failed", message: `${r.type} failed: ${r.error}` });
+    }
+    const deleted = result.conflicts.filter((c) => c.type === "missing-owned");
+    if (deleted.length) {
+      const resolved = await resolveConflicts(hub, deleted.map((c) => ({ path: c.path, choice: "restore" as const })), choice);
+      for (const [i, c] of deleted.entries()) {
+        const r = resolved[i];
+        if (r?.ok) {
+          for (const agent of c.agents.length ? c.agents : [""]) {
+            fixed.push({ skill: c.skill, agent, what: `link was deleted, re-linked (to stop using ${c.skill} in ${agent}: skillsym remove ${c.skill} -a ${agent})` });
+          }
+        } else problems.push(...conflictProblems({ ...c, message: `link was deleted and could not be restored: ${r?.error ?? "unknown error"}` }, false));
+      }
+    }
+    for (const c of result.conflicts) if (c.type !== "missing-owned") problems.push(...conflictProblems(c, false));
+    problems.push(...unregisteredProblems(result.unregistered));
+    return { fixed, problems };
   };
+}
+
+/** "just now", "2 min ago", "3 h ago", "2 d ago". */
+function ago(iso: string, now: number): string {
+  const min = Math.floor((now - Date.parse(iso)) / 60_000);
+  if (Number.isNaN(min)) return "a while ago";
+  if (min < 1) return "just now";
+  if (min < 60) return `${min} min ago`;
+  if (min < 48 * 60) return `${Math.floor(min / 60)} h ago`;
+  return `${Math.floor(min / 1440)} d ago`;
+}
+
+/** The first line of `skillsym status` when watch has left its state file. */
+export function formatWatchLine(w: WatchStatus, now = Date.now()): string {
+  const check = ago(w.lastCheckAt, now);
+  if (!w.running) return `watch: not running (last check ${check})`;
+  const d = new Date(w.startedAt);
+  const since = Number.isNaN(d.getTime()) ? w.startedAt : `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+  const needs = w.open.length ? ` · ${w.open.length} needs you${w.log ? ` (see ${w.log})` : ""}` : "";
+  return `watch: running since ${since} · last check ${check}${needs}`;
+}
+
+const LOG_LIMIT = 1024 * 1024;
+
+/** Append one line to the log; past 1 MB the file is first renamed to <file>.1 (one old file kept). Never throws. */
+function appendLog(file: string, line: string, onError: (message: string) => void): void {
+  try {
+    mkdirSync(path.dirname(file), { recursive: true });
+    let size = 0;
+    try {
+      size = statSync(file).size;
+    } catch {
+      // No log yet.
+    }
+    if (size > LOG_LIMIT) {
+      rmSync(`${file}.1`, { force: true });
+      renameSync(file, `${file}.1`);
+    }
+    appendFileSync(file, `${line}\n`);
+  } catch (err) {
+    onError(`watch: cannot write the log ${file}: ${(err as Error).message}`);
+  }
+}
+
+/** Run `skillsym watch` until Ctrl+C. Never asks: new skills go to -a, or to config.json's newSkills.agents. */
+async function runWatch(hub: Hub, agents: string[], io: Io, homedir: string, options: { reportOnly: boolean; intervalSec: number; log?: string }): Promise<ExitCode> {
+  const profiles = await loadProfiles(hub, homedir);
+  const only = agents.length ? (await resolveAgents(agents, profiles)).map((a) => a.id) : undefined;
+  // No terminal: log by default. --log <file> picks a file in any mode; --log - turns logging off.
+  const logFile: string | null =
+    options.log === "-" ? null : options.log !== undefined ? path.resolve(io.cwd ?? process.cwd(), options.log) : io.interactive ? null : path.join(hub.home, "watch.log");
+  let warned = false;
+  const warn = (message: string) => {
+    if (!warned) io.stderr(message);
+    warned = true;
+  };
+
+  // watch.json: written after each run, removed on stop. Writes are chained so the removal is always last.
+  const startedAt = new Date().toISOString();
+  let since = new Map<string, string>();
+  let chain: Promise<void> = Promise.resolve();
+  let stopped = false;
+  const queue = (job: () => Promise<void>) => {
+    chain = chain.then(job).catch((err: Error) => warn(`watch: cannot write watch.json: ${err.message}`));
+  };
+  const recordRun = (run: WatchRun) => {
+    const now = new Date().toISOString();
+    const open: WatchOpenProblem[] = [];
+    const kept = new Map<string, string>();
+    for (const p of run.problems) {
+      const key = `${p.skill}|${p.agent}|${p.kind}`;
+      const first = since.get(key) ?? now;
+      kept.set(key, first);
+      open.push({ skill: p.skill, agent: p.agent, kind: p.kind, message: p.message, since: first });
+    }
+    since = kept;
+    queue(async () => {
+      if (!stopped) await writeWatchState(hub, { pid: process.pid, startedAt, lastCheckAt: now, intervalSec: options.intervalSec, log: logFile, open });
+    });
+  };
+  const doRun = makeWatchRun(hub, { agents, reportOnly: options.reportOnly, homedir });
+
   const watching = startWatching({
-    watch: (onEvent) => {
-      const w = fsWatch(hub.skillsDir, { recursive: true }, () => onEvent());
-      w.on("error", (err) => io.stderr(`watch: ${err.message}`));
-      return w;
+    targets: async () => resolveWatchTargets(hub, await loadProfiles(hub, homedir), only),
+    watch: (spec, onEvent) => fsWatcher(spec, onEvent, (err) => io.stderr(`watch: ${err.message}`)),
+    run: async () => {
+      const result = await doRun();
+      recordRun(result);
+      return result;
     },
-    run,
-    print: (line) => io.stdout(line),
+    sink: (event) => {
+      io.stdout(formatWatchEvent(event));
+      if (logFile) appendLog(logFile, `${new Date().toISOString()}  ${event.kind}  ${event.text}`, warn);
+    },
+    intervalSec: options.intervalSec,
   });
-  io.stdout(`Watching ${hub.skillsDir}; press Ctrl+C to stop.`);
   await new Promise<void>((resolve) => {
     // Whichever signal stops us, remove both listeners so none is left behind for a later watch.
     const stop = () => {
       process.off("SIGINT", stop);
       process.off("SIGTERM", stop);
+      io.signal?.removeEventListener("abort", stop);
       resolve();
     };
+    // io.signal: a deterministic stop for callers running watch in-process (tests); already aborted = stop now.
+    if (io.signal?.aborted) return stop();
+    io.signal?.addEventListener("abort", stop, { once: true });
     process.on("SIGINT", stop);
     process.on("SIGTERM", stop);
   });
-  watching.close();
+  // Let a run that is still going finish first, so nothing changes (and no watch.json is written) after we return.
+  await watching.close();
+  stopped = true;
+  queue(() => removeWatchState(hub));
+  await chain;
   return 0;
 }
 

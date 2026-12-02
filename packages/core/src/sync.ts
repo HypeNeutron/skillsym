@@ -237,6 +237,18 @@ function planSkillsJsonEntries(profiles: AgentProfile[], manifest: Manifest, ent
       });
     }
 
+    // Same report as folder agents: the manifest names a skill whose hub folder is gone.
+    for (const g of group.filter((e) => e.status === "dangling" && e.hubMissing)) {
+      plan.conflicts.push({
+        type: "hub-skill-missing",
+        skill: g.skill,
+        agents: [agent.id],
+        path: g.path,
+        message: `the hub has no folder for "${g.skill}"`,
+        delivery: "skills-json",
+      });
+    }
+
     const blocked = group.filter((e) => e.status === "blocked");
     if (blocked.length) {
       plan.conflicts.push({
