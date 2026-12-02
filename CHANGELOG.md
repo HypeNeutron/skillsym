@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+### Added
+- **Progress while `update` and `add <owner/repo>` work**: a terminal now shows `Checking N skills…` and one `fetching <source> …` / `fetched <source> (1.4s)` pair per repository cloned, fetched or pulled, on stderr. Piped output, `--json` and stdout are unchanged. The core exposes this as an `onProgress` option (`ProgressEvent`).
+
 ## 0.2.0 — 2026-12-01
 
 ### Added
