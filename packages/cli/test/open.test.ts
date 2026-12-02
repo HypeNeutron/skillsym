@@ -209,3 +209,27 @@ describe("editor launch: no shell", () => {
     expect(launchEditor("", "/x", "linux", () => { throw new Error("no"); })).toBe(false);
   });
 });
+
+describe("Windows editor is resolved on PATH before launching", () => {
+  const files = new Set([path.win32.join("C:/bin", "code.cmd"), path.win32.join("C:/bin", "code"), path.win32.join("C:/bin", "notepad.exe")]);
+  const lookup = { env: { PATH: "C:/nope;C:/bin", PATHEXT: ".COM;.EXE;.BAT;.CMD" }, exists: (p: string) => [...files].some((f) => f.toLowerCase() === p.toLowerCase()) };
+  const start = (calls: { cmd: string; args: string[]; shell: unknown }[]) => (cmd: string, args: string[], opts: { shell: false }) => void calls.push({ cmd, args, shell: opts.shell });
+
+  it("EDITOR=code resolves to code.cmd: not spawned, so the caller falls back to explorer", () => {
+    const calls: { cmd: string; args: string[]; shell: unknown }[] = [];
+    expect(launchEditor("code --wait", "C:/x", "win32", start(calls), lookup)).toBe(false);
+    expect(calls).toHaveLength(0);
+  });
+
+  it("EDITOR=notepad spawns the resolved full path with the target last and no shell", () => {
+    const calls: { cmd: string; args: string[]; shell: unknown }[] = [];
+    expect(launchEditor("notepad -x", "C:/a b/&c", "win32", start(calls), lookup)).toBe(true);
+    expect(calls).toEqual([{ cmd: path.win32.join("C:/bin", "notepad.EXE"), args: ["-x", "C:/a b/&c"], shell: false }]);
+  });
+
+  it("an editor that is not on PATH launches nothing", () => {
+    const calls: { cmd: string; args: string[]; shell: unknown }[] = [];
+    expect(launchEditor("ghost-editor", "C:/x", "win32", start(calls), lookup)).toBe(false);
+    expect(calls).toHaveLength(0);
+  });
+});

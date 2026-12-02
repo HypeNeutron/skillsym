@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import { mkdirSync, lstatSync, readFileSync, watch as fsWatch } from "node:fs";
+import { existsSync, mkdirSync, lstatSync, readFileSync, watch as fsWatch } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { parseArgs } from "node:util";
@@ -1386,11 +1386,18 @@ function mergeInstructions(skill: string, dir: string, conflicted: string[], bin
 function openEditor(io: Io, dir: string): boolean {
   const editor = io.env.VISUAL || io.env.EDITOR;
   if (!editor) return false;
-  return launchEditor(editor, dir, process.platform, (cmd, args, opts) => {
-    spawn(cmd, args, opts)
-      .on("error", () => {})
-      .unref();
-  });
+  const lookup = { env: { PATH: io.env.PATH ?? process.env.PATH, PATHEXT: io.env.PATHEXT ?? process.env.PATHEXT }, exists: (p: string) => existsSync(p) };
+  return launchEditor(
+    editor,
+    dir,
+    process.platform,
+    (cmd, args, opts) => {
+      spawn(cmd, args, opts)
+        .on("error", () => {})
+        .unref();
+    },
+    lookup,
+  );
 }
 
 /** Split an editor setting such as `code --wait` or `"C:\Program Files\x\ed.exe" -w` into its words. No escapes: backslashes stay. */
@@ -1416,6 +1423,22 @@ export function parseEditorCommand(value: string): string[] {
   return words;
 }
 
+/** The file a Windows command name stands for: its own path, or the first PATH folder holding name + a PATHEXT extension. */
+function resolveWindowsCommand(name: string, lookup: { env: { PATH?: string | undefined; PATHEXT?: string | undefined }; exists: (file: string) => boolean }): string | undefined {
+  const exts = (lookup.env.PATHEXT || ".COM;.EXE;.BAT;.CMD").split(";").filter(Boolean);
+  const hasExt = path.win32.extname(name) !== "";
+  const named = (base: string) => {
+    if (hasExt) return lookup.exists(base) ? base : undefined;
+    return exts.map((e) => base + e).find((f) => lookup.exists(f));
+  };
+  if (/[\\/]/.test(name)) return named(path.win32.normalize(name));
+  for (const dir of (lookup.env.PATH ?? "").split(";").filter(Boolean)) {
+    const found = named(path.win32.join(dir, name));
+    if (found) return found;
+  }
+  return undefined;
+}
+
 /**
  * Start the editor on `target` with no shell: the path is one argument, so $(...), backticks, %VAR% and & stay text.
  * A Windows .cmd/.bat editor (such as `code`) cannot start without a shell, so it returns false and the caller
@@ -1426,10 +1449,17 @@ export function launchEditor(
   target: string,
   platform: string,
   start: (cmd: string, args: string[], opts: { detached: true; stdio: "ignore"; shell: false; windowsHide: true }) => void,
+  lookup: { env: { PATH?: string | undefined; PATHEXT?: string | undefined }; exists: (file: string) => boolean } = { env: process.env, exists: existsSync },
 ): boolean {
-  const [cmd, ...args] = parseEditorCommand(editor);
-  if (!cmd) return false;
-  if (platform === "win32" && /\.(cmd|bat)$/i.test(cmd)) return false;
+  const [word, ...args] = parseEditorCommand(editor);
+  if (!word) return false;
+  let cmd = word;
+  if (platform === "win32") {
+    // Without a shell Node cannot find `code` (really code.cmd) or run a script: find the real file first.
+    const found = resolveWindowsCommand(word, lookup);
+    if (!found || !/\.(exe|com)$/i.test(found)) return false;
+    cmd = found;
+  }
   try {
     start(cmd, [...args, target], { detached: true, stdio: "ignore", shell: false, windowsHide: true });
     return true;
