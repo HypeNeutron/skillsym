@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import { lstatSync, readFileSync, watch as fsWatch } from "node:fs";
+import { mkdirSync, lstatSync, readFileSync, watch as fsWatch } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { parseArgs } from "node:util";
@@ -9,6 +9,7 @@ import { commandHelp } from "./help.js";
 import {
   addSkill,
   assignSkills,
+  ensureConfig,
   isAgentInstalled,
   resolveAgents,
   loadProfiles,
@@ -213,7 +214,7 @@ export const COMMAND_OPTIONS: Record<string, string[]> = {
   rm: ["agent", "skill", "all", "dry-run", "yes"],
   eject: ["agent", "skill", "dry-run", "yes"],
   config: [],
-  open: [],
+  open: ["agent"],
   completion: [],
   lib: ["dry-run", "yes"],
   library: ["dry-run", "yes"],
@@ -490,8 +491,12 @@ async function run(argv: string[], io: Io, json: boolean): Promise<ExitCode> {
       const ids = agents.length ? (await resolveAgents(agents, profiles)).map((a) => a.id) : undefined;
       const skills = (await listSkills(hub)).filter((s) => !ids || s.agents.some((a) => ids.includes(a)));
       if (json) io.stdout(JSON.stringify({ skills }));
-      else if (ids && !skills.length) io.stdout(`No skills assigned to ${ids.join(", ")}.`);
-      else io.stdout(formatList(skills, "", (await readManifest(hub.manifestPath)).libraries));
+      else if (ids && !skills.length) io.stdout(`No skills assigned to ${ids.join(", ")}.
+
+${OPEN_HINT}`);
+      else io.stdout(`${formatList(skills, "", (await readManifest(hub.manifestPath)).libraries)}
+
+${OPEN_HINT}`);
       return 0;
     }
     case "status":
@@ -525,6 +530,8 @@ async function run(argv: string[], io: Io, json: boolean): Promise<ExitCode> {
           const inHub = await listSkills(hub);
           if (inHub.length) io.stdout(skillChoices(inHub));
         }
+        if (command === "status") io.stdout(`
+${OPEN_HINT}`);
       }
       return command === "check" && !view.clean ? 1 : 0;
     }
@@ -733,7 +740,49 @@ async function run(argv: string[], io: Io, json: boolean): Promise<ExitCode> {
       return report.results.some((r) => r.outcome === "failed") ? 2 : 0;
     }
     case "open": {
-      if (rest.length !== 1) throw new MissingSkillName("open takes one skill name: skillsym open <skill>");
+      if (rest.length > 1) throw new MissingSkillName("open takes at most one skill name: skillsym open [<skill>] [-a <agent>]");
+      const requested = (values.agent ?? []).flatMap((a) => a.split(",")).map((a) => a.trim()).filter(Boolean);
+      if (requested.length > 1 || requested.includes("*")) {
+        throw new UsageError("open takes one agent: skillsym open [<skill>] -a <agent>");
+      }
+      // Printing only without a terminal, so scripts can use the path.
+      const launch = io.interactive && !json;
+      if (requested.length) {
+        const [agent] = await resolveAgents(requested, profiles);
+        const file = agent!.skillsJsonPath;
+        const folder = file ? path.dirname(file) : agent!.skillsDir;
+        if (rest.length) {
+          const name = rest[0]!;
+          const report = await scanStatus(hub, { profiles });
+          const entry = report.entries.find((e) => e.skill === name && e.agents.includes(agent!.id) && e.status !== "orphaned");
+          if (!entry || entry.status === "covered" || entry.status === "missing") {
+            const via = entry?.coveredBy ? `; ${agent!.id} loads it from ${entry.coveredBy.dir} (${entry.coveredBy.agents.join(", ")})` : "";
+            throw new UsageError(`skill "${name}" is not linked into ${agent!.id}${via}. Open that folder with: skillsym open ${name} -a ${entry?.coveredBy?.agents[0] ?? "<agent>"}`);
+          }
+          const target = file ?? entry.path;
+          if (json) io.stdout(JSON.stringify({ skill: name, agent: agent!.id, path: target }));
+          else io.stdout(target);
+          if (launch) openFolder(io, target, true);
+          return 0;
+        }
+        if (!(await isDirectory(folder))) {
+          throw new SkillsymError("SKILL_NOT_FOUND_AT_PATH", `${agent!.id}'s folder ${folder} is not there yet; link a skill into it first: skillsym assign <skill> -a ${agent!.id}`, { agent: agent!.id, path: folder });
+        }
+        if (json) io.stdout(JSON.stringify({ agent: agent!.id, path: folder, ...(file ? { file } : {}) }));
+        else io.stdout(file ? `${folder}
+${file}` : folder);
+        if (launch) openFolder(io, folder);
+        return 0;
+      }
+      if (!rest.length) {
+        if (!(await isDirectory(hub.skillsDir))) {
+          throw new SkillsymError("SKILL_NOT_FOUND_AT_PATH", `The hub folder ${hub.skillsDir} is not there yet; run: skillsym init`, { path: hub.skillsDir });
+        }
+        if (json) io.stdout(JSON.stringify({ path: hub.skillsDir }));
+        else io.stdout(hub.skillsDir);
+        if (launch) openFolder(io, hub.skillsDir);
+        return 0;
+      }
       const skill = (await listSkills(hub)).find((s) => s.name === rest[0]);
       if (!skill) throw new SkillsymError("SKILL_NOT_IN_HUB", `No skill named "${rest[0]}" in the hub.`, { skill: rest[0] });
       // A --link skill is edited where it really lives: in the library.
@@ -836,7 +885,17 @@ async function run(argv: string[], io: Io, json: boolean): Promise<ExitCode> {
         else io.stdout(`Removed agent "${id}" from ${hub.configPath}. Files in its skills folder were not touched.`);
         return 0;
       }
-      if (rest.length) throw new UsageError(`Unknown config command "${rest[0]}". Use: skillsym config, config add <id> <folder>, config remove <id>`);
+      if (rest[0] === "open") {
+        if (rest.length > 1) throw new UsageError("config open takes no arguments: skillsym config open");
+        // Create the starter file so there is something to edit (an existing file is never touched).
+        mkdirSync(path.dirname(hub.configPath), { recursive: true });
+        await ensureConfig(hub.configPath);
+        if (json) io.stdout(JSON.stringify({ path: hub.configPath }));
+        else io.stdout(hub.configPath);
+        if (io.interactive && !json) openFile(io, hub.configPath);
+        return 0;
+      }
+      if (rest.length) throw new UsageError(`Unknown config command "${rest[0]}". Use: skillsym config, config add <id> <folder>, config remove <id>, config open`);
       const customIds = new Set((await readConfig(hub.configPath)).agents.map((a) => a.id));
       const rows = await Promise.all(
         profiles.map(async (p) => ({
@@ -1338,11 +1397,28 @@ function openEditor(io: Io, dir: string): boolean {
 }
 
 /** Open a folder in the user's editor, or the system's file manager if they have not set one. */
-function openFolder(io: Io, dir: string): void {
-  if (openEditor(io, dir)) return;
-  const opener = process.platform === "win32" ? "explorer" : process.platform === "darwin" ? "open" : "xdg-open";
+function openFolder(io: Io, dir: string, select = false): void {
+  // Selecting an entry is the file manager's job; an editor has nothing to select.
+  if (!select && openEditor(io, dir)) return;
+  const win = process.platform === "win32";
+  const mac = process.platform === "darwin";
+  // Linux has no select: open the folder that holds the entry.
+  const [opener, args] = select
+    ? win ? ["explorer", [`/select,${dir}`]] : mac ? ["open", ["-R", dir]] : ["xdg-open", [path.dirname(dir)]]
+    : [win ? "explorer" : mac ? "open" : "xdg-open", [dir]];
+  launch(opener as string, args as string[]);
+}
+
+/** Open a file in $VISUAL or $EDITOR, or the system's default app for it. */
+function openFile(io: Io, file: string): void {
+  if (openEditor(io, file)) return;
+  if (process.platform === "win32") launch("cmd", ["/c", "start", '""', file], true);
+  else launch(process.platform === "darwin" ? "open" : "xdg-open", [file]);
+}
+
+function launch(command: string, args: string[], verbatim = false): void {
   try {
-    spawn(opener, [dir], { detached: true, stdio: "ignore" })
+    spawn(command, args, { detached: true, stdio: "ignore", windowsHide: true, windowsVerbatimArguments: verbatim })
       .on("error", () => {})
       .unref();
   } catch {
@@ -1563,8 +1639,11 @@ function formatConfig(
     }),
     "",
     "Add an agent with `skillsym config add <id> <folder>`; to change a folder, edit the config file (see the README).",
+    "Edit the config file now: `skillsym config open`.",
   ].join("\n");
 }
+
+const OPEN_HINT = "Open a folder: skillsym open [<skill>] [-a <agent>]";
 
 const STATUS_HINT: Record<StatusReport["entries"][number]["status"], string> = {
   synced: "",
