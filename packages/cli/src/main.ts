@@ -1,9 +1,9 @@
 import { spawn } from "node:child_process";
-import { existsSync, mkdirSync, lstatSync, readFileSync, watch as fsWatch } from "node:fs";
+import { existsSync, mkdirSync, lstatSync, readFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { parseArgs } from "node:util";
-import { startWatching, type WatchRun } from "./watch.js";
+import { DEFAULT_INTERVAL_SEC, formatWatchEvent, fsWatcher, resolveWatchTargets, startWatching, type WatchFix, type WatchProblem, type WatchRun } from "./watch.js";
 import { complete, completionScript, COMPLETION_SHELLS } from "./completion.js";
 import { commandHelp } from "./help.js";
 import {
@@ -143,7 +143,8 @@ Commands:
                                 count. --all also lists links that are fine (synced, covered); --only lists these
                                 statuses, comma-separated; names and -a narrow it to those skills and agents
   check                         Same as status, but exit 1 if anything is not synced (for CI and scripts)
-  watch [-a <agents>]           Keep running: register and link skills you create in the hub's skills folder
+  watch [-a <agents>]           Keep running: repair drift and register new skills; what needs you is reported once
+                                ([--report-only] changes nothing; [--interval <sec>] sets the full check)
   sync [skill...] [-a <agents>] [--dry-run]
                                 Make the agents' folders match the manifest (with names or -a, only those);
                                 asks about conflicts
@@ -219,7 +220,7 @@ export const COMMAND_OPTIONS: Record<string, string[]> = {
   lib: ["dry-run", "yes"],
   library: ["dry-run", "yes"],
   migrate: ["dry-run", "yes"],
-  watch: ["agent"],
+  watch: ["agent", "report-only", "interval"],
 };
 const GLOBAL_OPTIONS = ["json", "help", "version", "global", "project"];
 
@@ -916,8 +917,13 @@ ${file}` : folder);
     }
     case "watch": {
       if (json) throw new UsageError("watch does not take --json: it prints a line per event until you press Ctrl+C");
-      if (rest.length) throw new UsageError("watch takes no names: skillsym watch [-a <agents>]");
-      return runWatch(hub, agents, io, userHome(io.env));
+      if (rest.length) throw new UsageError("watch takes no names: skillsym watch [-a <agents>] [--report-only] [--interval <sec>]");
+      const rawInterval = values.interval;
+      if (rawInterval !== undefined && !/^\d+$/.test(rawInterval)) throw new UsageError(`--interval takes whole seconds (0 = no full check), not "${rawInterval}"`);
+      return runWatch(hub, agents, io, userHome(io.env), {
+        reportOnly: Boolean(values["report-only"]),
+        intervalSec: rawInterval === undefined ? DEFAULT_INTERVAL_SEC : Number(rawInterval),
+      });
     }
     case "migrate": {
       if (rest.length) throw new UsageError("migrate takes no positional arguments: skillsym migrate [--dry-run] [-y]");
@@ -1613,6 +1619,8 @@ function parseCommandLine(argv: string[]) {
         link: { type: "boolean" },
         upstream: { type: "string" },
         "mark-reviewed": { type: "boolean" },
+        "report-only": { type: "boolean" },
+        interval: { type: "string" },
         continue: { type: "boolean" },
         abort: { type: "boolean" },
         yes: { type: "boolean", short: "y" },
@@ -1847,33 +1855,105 @@ function formatStatus(report: StatusReport, showAll: boolean, filtered: boolean)
   return lines.join("\n").replace(/\n{3,}/g, "\n\n").trimStart();
 }
 
-/** Run `skillsym watch` until Ctrl+C. Never asks: new skills go to -a, or to config.json's newSkills.agents. */
-async function runWatch(hub: Hub, agents: string[], io: Io, homedir: string): Promise<ExitCode> {
-  const run = async (): Promise<WatchRun> => {
+export interface WatchRunOptions {
+  agents: string[];
+  reportOnly: boolean;
+  homedir: string;
+}
+
+const FIX_TEXT: Record<SyncAction["type"], string> = {
+  link: "linked",
+  relink: "link pointed at a missing folder, re-linked",
+  "replace-identical": "an identical copy replaced the link, link restored (copy backed up)",
+  "unlink-orphan": "link no longer assigned, removed",
+  "unlink-duplicate": "duplicate link removed",
+  forget: "link was gone, stopped tracking it",
+  record: "existing link recorded",
+  "update-manifest": "skills-json manifest updated",
+  "unlink-manifest": "skills-json manifest removed",
+};
+
+/** One problem per agent the conflict names (one with no agent when it names none). */
+function conflictProblems(c: SyncConflict, reportOnly: boolean): WatchProblem[] {
+  const message =
+    c.type === "hub-skill-missing"
+      ? `hub folder deleted; restore it or run \`skillsym remove ${c.skill}\``
+      : c.type === "missing-owned" && reportOnly
+        ? "link was deleted; would re-link"
+        : c.message;
+  return (c.agents.length ? c.agents : [""]).map((agent) => ({ skill: c.skill, agent, kind: c.type, message }));
+}
+
+function unregisteredProblems(list: { name: string; reason?: string }[]): WatchProblem[] {
+  return list.map((u) => ({
+    skill: u.name,
+    agent: "",
+    kind: u.reason ?? "unregistered",
+    message:
+      u.reason === "name-mismatch"
+        ? "new skill not registered: its SKILL.md name differs from the folder name"
+        : "new skill not registered: set newSkills.agents in config.json or run `skillsym sync`",
+  }));
+}
+
+/**
+ * One watch run, never asking. It applies sync and puts back links skillsym made that were deleted (that is
+ * what watch is for); everything else sync leaves alone is reported. With reportOnly nothing is applied.
+ */
+export function makeWatchRun(hub: Hub, options: WatchRunOptions): () => Promise<WatchRun> {
+  return async () => {
+    const { agents, reportOnly, homedir } = options;
     const choice: SyncOptions = { profiles: await loadProfiles(hub, homedir), ...(agents.length ? { agents } : {}) };
     // -a names the agents for new skills too; without it the saved newSkills.agents decides.
     if (agents.length) {
       const preview = await planSync(hub, choice);
       choice.newSkillAgents = Object.fromEntries(preview.unregistered.filter((u) => !u.reason).map((u) => [u.name, agents]));
     }
-    const result = await sync(hub, choice);
-    const lines = result.registrations.map((r) => `registered ${r.skill} -> ${r.agents.join(", ")}`);
-    for (const r of result.results) {
-      lines.push(r.ok ? `${ACTION_TEXT[r.type][1]} ${r.skill} -> ${r.agents.join(", ") || "(unassigned)"}` : `FAILED ${r.skill}: ${r.error}`);
+    const fixed: WatchFix[] = [];
+    const problems: WatchProblem[] = [];
+    if (reportOnly) {
+      const plan = await planSync(hub, choice);
+      for (const r of plan.registrations) problems.push({ skill: r.skill, agent: r.agents.join(", "), kind: "would-register", message: "would register and link the new skill" });
+      for (const a of plan.actions) {
+        for (const agent of a.agents.length ? a.agents : [""]) problems.push({ skill: a.skill, agent, kind: `would-${a.type}`, message: ACTION_TEXT[a.type][0] });
+      }
+      for (const c of plan.conflicts) problems.push(...conflictProblems(c, true));
+      problems.push(...unregisteredProblems(plan.unregistered));
+      return { fixed, problems };
     }
-    for (const c of result.conflicts) lines.push(`CONFLICT ${c.skill}: ${c.message}; run \`skillsym sync\` to decide`);
-    return { lines, unregistered: result.unregistered };
+    const result = await sync(hub, choice);
+    for (const r of result.registrations) fixed.push({ skill: r.skill, agent: r.agents.join(", "), what: "new skill registered and linked" });
+    for (const r of result.results) {
+      const agent = r.agents.join(", ");
+      if (r.ok) fixed.push({ skill: r.skill, agent, what: FIX_TEXT[r.type] });
+      else problems.push({ skill: r.skill, agent, kind: "failed", message: `${r.type} failed: ${r.error}` });
+    }
+    const deleted = result.conflicts.filter((c) => c.type === "missing-owned");
+    if (deleted.length) {
+      const resolved = await resolveConflicts(hub, deleted.map((c) => ({ path: c.path, choice: "restore" as const })), choice);
+      for (const [i, c] of deleted.entries()) {
+        const r = resolved[i];
+        if (r?.ok) fixed.push({ skill: c.skill, agent: c.agents.join(", "), what: "link was deleted, re-linked" });
+        else problems.push(...conflictProblems({ ...c, message: `link was deleted and could not be restored: ${r?.error ?? "unknown error"}` }, false));
+      }
+    }
+    for (const c of result.conflicts) if (c.type !== "missing-owned") problems.push(...conflictProblems(c, false));
+    problems.push(...unregisteredProblems(result.unregistered));
+    return { fixed, problems };
   };
+}
+
+/** Run `skillsym watch` until Ctrl+C. Never asks: new skills go to -a, or to config.json's newSkills.agents. */
+async function runWatch(hub: Hub, agents: string[], io: Io, homedir: string, options: { reportOnly: boolean; intervalSec: number }): Promise<ExitCode> {
+  const profiles = await loadProfiles(hub, homedir);
+  const only = agents.length ? (await resolveAgents(agents, profiles)).map((a) => a.id) : undefined;
   const watching = startWatching({
-    watch: (onEvent) => {
-      const w = fsWatch(hub.skillsDir, { recursive: true }, () => onEvent());
-      w.on("error", (err) => io.stderr(`watch: ${err.message}`));
-      return w;
-    },
-    run,
-    print: (line) => io.stdout(line),
+    targets: async () => resolveWatchTargets(hub, await loadProfiles(hub, homedir), only),
+    watch: (spec, onEvent) => fsWatcher(spec, onEvent, (err) => io.stderr(`watch: ${err.message}`)),
+    run: makeWatchRun(hub, { agents, reportOnly: options.reportOnly, homedir }),
+    sink: (event) => io.stdout(formatWatchEvent(event)),
+    intervalSec: options.intervalSec,
   });
-  io.stdout(`Watching ${hub.skillsDir}; press Ctrl+C to stop.`);
   await new Promise<void>((resolve) => {
     // Whichever signal stops us, remove both listeners so none is left behind for a later watch.
     const stop = () => {
