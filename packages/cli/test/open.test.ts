@@ -4,7 +4,7 @@ import { fileURLToPath } from "node:url";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { makeSkill, makeTempDir, removeDir } from "../../core/test/helpers.js";
-import { main, openerCommand, type Io } from "../dist/main.js";
+import { main, openerCommand, parseEditorCommand, launchEditor, type Io } from "../dist/main.js";
 
 const BIN = fileURLToPath(new URL("../dist/index.js", import.meta.url));
 
@@ -148,7 +148,7 @@ describe("hint footer", () => {
 });
 
 describe("openerCommand: no shell, path stays one argument", () => {
-  const tricky = "C:\Users\a b\hub & calc ^ | x\config.json";
+  const tricky = "C:\\Users\\a b\\hub & calc ^ | x\\config.json";
   it("windows uses explorer with plain arguments, never cmd", () => {
     expect(openerCommand("win32", "file", tricky)).toEqual({ cmd: "explorer.exe", args: [tricky] });
     expect(openerCommand("win32", "folder", tricky)).toEqual({ cmd: "explorer.exe", args: [tricky] });
@@ -171,5 +171,41 @@ describe("open <skill> -a <agent> names where the skill is linked", () => {
   it("says so when it is assigned to no agent", async () => {
     expect(run(["add", await makeSkill(path.join(root, "src"), "loose")]).code).toBe(0);
     expect(run(["open", "loose", "-a", "claude"]).stderr).toContain("assigned to no agent");
+  });
+});
+
+describe("editor launch: no shell", () => {
+  it("parseEditorCommand splits words and keeps quoted ones whole", () => {
+    expect(parseEditorCommand("vim")).toEqual(["vim"]);
+    expect(parseEditorCommand("code --wait")).toEqual(["code", "--wait"]);
+    expect(parseEditorCommand('"C:\\Program Files\\x\\ed.exe" -w')).toEqual(["C:\\Program Files\\x\\ed.exe", "-w"]);
+    expect(parseEditorCommand("  a   'b c'  ")).toEqual(["a", "b c"]);
+    expect(parseEditorCommand("   ")).toEqual([]);
+  });
+
+  const nasty = ["/tmp/$(touch pwned) `id` %PATH% & a b/x", 'C:\\a b\\%PATH% & "q"'];
+  for (const target of nasty) {
+    it(`keeps ${target} as one literal argument with shell off`, () => {
+      const calls: { cmd: string; args: string[]; opts: Record<string, unknown> }[] = [];
+      const ok = launchEditor("code --wait", target, "linux", (cmd, args, opts) => void calls.push({ cmd, args, opts }));
+      expect(ok).toBe(true);
+      expect(calls).toHaveLength(1);
+      expect(calls[0]!.cmd).toBe("code");
+      expect(calls[0]!.args).toEqual(["--wait", target]);
+      expect(calls[0]!.opts.shell).toBeFalsy();
+    });
+  }
+
+  it("a .cmd or .bat editor on Windows is not spawned; the caller falls back to explorer", () => {
+    for (const ed of ["code.cmd", '"C:\\Program Files\\Microsoft VS Code\\bin\\code.CMD" -w', "ed.bat"]) {
+      const calls: unknown[] = [];
+      expect(launchEditor(ed, "C:\\x", "win32", () => void calls.push(1)), ed).toBe(false);
+      expect(calls).toHaveLength(0);
+    }
+    expect(openerCommand("win32", "folder", "C:\\x")).toEqual({ cmd: "explorer.exe", args: ["C:\\x"] });
+  });
+
+  it("an empty editor value launches nothing", () => {
+    expect(launchEditor("", "/x", "linux", () => { throw new Error("no"); })).toBe(false);
   });
 });

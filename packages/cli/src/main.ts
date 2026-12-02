@@ -1382,15 +1382,56 @@ function mergeInstructions(skill: string, dir: string, conflicted: string[], bin
   return lines;
 }
 
-/** Open $EDITOR (or $VISUAL) on the merge folder without waiting for it. Returns whether it was launched. */
+/** Open $EDITOR (or $VISUAL) on a path without waiting for it. Returns whether it was launched. */
 function openEditor(io: Io, dir: string): boolean {
   const editor = io.env.VISUAL || io.env.EDITOR;
   if (!editor) return false;
-  try {
-    // The shell joins arguments with spaces, so a path containing one must be quoted here.
-    spawn(editor, [`"${dir}"`], { detached: true, stdio: "ignore", shell: true })
+  return launchEditor(editor, dir, process.platform, (cmd, args, opts) => {
+    spawn(cmd, args, opts)
       .on("error", () => {})
       .unref();
+  });
+}
+
+/** Split an editor setting such as `code --wait` or `"C:\Program Files\x\ed.exe" -w` into its words. No escapes: backslashes stay. */
+export function parseEditorCommand(value: string): string[] {
+  const words: string[] = [];
+  let word = "";
+  let quote = "";
+  let has = false;
+  for (const ch of value) {
+    if (quote) {
+      if (ch === quote) quote = "";
+      else word += ch;
+    } else if (ch === '"' || ch === "'") {
+      quote = ch;
+      has = true;
+    } else if (/\s/.test(ch)) {
+      if (has || word) words.push(word);
+      word = "";
+      has = false;
+    } else word += ch;
+  }
+  if (has || word) words.push(word);
+  return words;
+}
+
+/**
+ * Start the editor on `target` with no shell: the path is one argument, so $(...), backticks, %VAR% and & stay text.
+ * A Windows .cmd/.bat editor (such as `code`) cannot start without a shell, so it returns false and the caller
+ * uses the system opener instead.
+ */
+export function launchEditor(
+  editor: string,
+  target: string,
+  platform: string,
+  start: (cmd: string, args: string[], opts: { detached: true; stdio: "ignore"; shell: false; windowsHide: true }) => void,
+): boolean {
+  const [cmd, ...args] = parseEditorCommand(editor);
+  if (!cmd) return false;
+  if (platform === "win32" && /\.(cmd|bat)$/i.test(cmd)) return false;
+  try {
+    start(cmd, [...args, target], { detached: true, stdio: "ignore", shell: false, windowsHide: true });
     return true;
   } catch {
     // Opening an editor is a convenience; the printed instructions are enough.
