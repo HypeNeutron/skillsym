@@ -57,6 +57,6 @@ runs; it tests and uploads the two `.tgz` files as an artifact. Publishing only 
    cd ../cli && pnpm publish --access public
    ```
 
-6. **(maintainer)** Tag and push: `git tag v0.1.0 && git push origin v0.1.0`.
-7. Check from a clean machine or folder: `npx skillsym@0.1.0 --version` on Windows, macOS and Linux.
+6. **(maintainer)** Tag and push: `git tag -a v<version> -m "skillsym <version>" && git push origin v<version>`.
+7. Check from a clean machine or folder: `npx skillsym@<version> --version` on Windows, macOS and Linux.
 8. Replace `unreleased` with the date in `CHANGELOG.md`.

@@ -96,10 +96,11 @@ describe("hub in a cloud-synced folder", () => {
 
 describe("-p / -g", () => {
   it.each([["add", "x"], ["assign", "x", "-a", "claude"], ["status"], ["sync"], ["update"], ["import"], ["remove", "x"], ["eject"], ["init", "x"]])(
-    "%s -p explains that project scope comes in v0.2 and changes nothing",
+    "%s -p explains that project scope is not available yet and changes nothing",
     async (...args) => {
       expect(await main([...args, "-p"], io())).toBe(2);
-      expect(out.join("\n")).toContain("v0.2");
+      expect(out.join("\n")).toContain("not available yet");
+      expect(out.join("\n")).not.toMatch(/v0\.\d/); // no version promise that can go stale
       await expect(fs.stat(hubHome)).rejects.toThrow();
     },
   );
