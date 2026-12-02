@@ -37,14 +37,25 @@ async function until(check: () => boolean | Promise<boolean>, ms = 20_000): Prom
 
 /** Run `skillsym watch <args>` in this process until `during` is done, then stop it with SIGINT. */
 async function watchWhile(args: string[], during: () => Promise<void>, interactive?: boolean): Promise<void> {
-  const before = process.listeners("SIGINT");
-  const done = main(["watch", "--interval", "0", ...args], io(interactive));
+  // Record the SIGINT handler THIS watch adds, so the stop is exact even if other code adds listeners.
+  const added: Fn[] = [];
+  const realOn = process.on.bind(process);
+  (process as unknown as { on: unknown }).on = (event: string | symbol, fn: Fn) => {
+    if (event === "SIGINT") added.push(fn);
+    return realOn(event as never, fn as never);
+  };
+  let done: Promise<number>;
   try {
-    await until(() => out.some((l) => /watching \d+ folders?/.test(l)));
+    done = main(["watch", "--interval", "0", ...args], io(interactive));
+    await until(() => added.length > 0 && out.some((l) => /watching \d+ folders?/.test(l)));
+  } finally {
+    (process as unknown as { on: unknown }).on = realOn;
+  }
+  try {
     await during();
   } finally {
-    const stop = process.listeners("SIGINT").find((l) => !before.includes(l)) as Fn | undefined;
-    stop?.();
+    expect(added).toHaveLength(1);
+    added[0]!();
   }
   expect(await done).toBe(0);
 }
