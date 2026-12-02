@@ -184,3 +184,13 @@ export {
   type RemoteAddResult,
   type LocalGitSource,
 } from "./remote.js";
+export {
+  isPidAlive,
+  readWatchStatus,
+  removeWatchState,
+  watchStatePath,
+  writeWatchState,
+  type WatchOpenProblem,
+  type WatchState,
+  type WatchStatus,
+} from "./watch-state.js";

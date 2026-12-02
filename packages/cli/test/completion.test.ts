@@ -49,7 +49,7 @@ describe("what Tab offers", () => {
     expect(tab("add", "--li")).toEqual(["--link"]);
     expect(tab("completion", "p")).toEqual(["powershell"]);
     expect(tab("help", "st")).toEqual(["status"]);
-    expect(tab("config", "")).toEqual(["add", "remove"]);
+    expect(tab("config", "")).toEqual(["add", "remove", "open"]);
   });
 
   it("offers hub skills to commands that act on them, and what can be imported to import", async () => {
