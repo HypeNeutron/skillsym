@@ -1933,8 +1933,11 @@ export function makeWatchRun(hub: Hub, options: WatchRunOptions): () => Promise<
       const resolved = await resolveConflicts(hub, deleted.map((c) => ({ path: c.path, choice: "restore" as const })), choice);
       for (const [i, c] of deleted.entries()) {
         const r = resolved[i];
-        if (r?.ok) fixed.push({ skill: c.skill, agent: c.agents.join(", "), what: "link was deleted, re-linked" });
-        else problems.push(...conflictProblems({ ...c, message: `link was deleted and could not be restored: ${r?.error ?? "unknown error"}` }, false));
+        if (r?.ok) {
+          for (const agent of c.agents.length ? c.agents : [""]) {
+            fixed.push({ skill: c.skill, agent, what: `link was deleted, re-linked (to stop using ${c.skill} in ${agent}: skillsym remove ${c.skill} -a ${agent})` });
+          }
+        } else problems.push(...conflictProblems({ ...c, message: `link was deleted and could not be restored: ${r?.error ?? "unknown error"}` }, false));
       }
     }
     for (const c of result.conflicts) if (c.type !== "missing-owned") problems.push(...conflictProblems(c, false));

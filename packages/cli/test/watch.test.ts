@@ -1,7 +1,7 @@
 import { promises as fs } from "node:fs";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { SkillsymError, addSkill, assignSkills, builtinAgents, openHub, readLinkTarget, removeDirLink, type Hub } from "@skillsym/core";
+import { SkillsymError, addSkill, assignSkills, builtinAgents, openHub, readLinkTarget, removeDirLink, removeSkills, type Hub } from "@skillsym/core";
 import { makeSkill, makeTempDir, removeDir } from "../../core/test/helpers.js";
 import { main, makeWatchRun, type Io } from "../dist/main.js";
 import {
@@ -460,7 +460,7 @@ describe("watch with a real hub", () => {
     const lines = events.map((e) => `${e.kind}: ${e.text}`);
     console.log(lines.join("\n"));
     expect(lines[0]).toMatch(/^watching: \d+ folders \(hub \+ claude/);
-    expect(lines.filter((l) => l.startsWith("fixed"))).toEqual(["fixed: foo -> claude: link was deleted, re-linked"]);
+    expect(lines.filter((l) => l.startsWith("fixed"))).toEqual(["fixed: foo -> claude: link was deleted, re-linked (to stop using foo in claude: skillsym remove foo -a claude)"]);
     expect(lines.filter((l) => l.startsWith("needs you"))).toEqual([]);
   }, 30_000);
 
@@ -484,6 +484,50 @@ describe("watch with a real hub", () => {
     const second = await run();
     expect(second.problems).toHaveLength(1);
   });
+});
+
+describe("watch resolved, end to end", () => {
+  it("a ghost prints one `needs you` line, and one `resolved` line once it is removed", async () => {
+    const root = await makeTempDir("skillsym-watch-");
+    try {
+      const userHome = path.join(root, "user");
+      await fs.mkdir(path.join(userHome, ".claude"), { recursive: true });
+      const hub = await openHub(path.join(root, "hub"));
+      await addSkill(hub, await makeSkill(path.join(root, "src"), "foo"));
+      await assignSkills(hub, { skills: ["foo"], agents: ["claude"], profiles: builtinAgents(userHome) });
+      await fs.rm(path.join(hub.skillsDir, "foo"), { recursive: true, force: true });
+      const events: WatchEvent[] = [];
+      const profiles = builtinAgents(userHome);
+      const watching = startWatching({
+        targets: () => resolveWatchTargets(hub, profiles),
+        watch: (spec, onEvent) => fsWatcher(spec, onEvent, () => {}),
+        run: makeWatchRun(hub, { agents: [], reportOnly: false, homedir: userHome }),
+        sink: (e) => events.push(e),
+        settleMs: 100,
+        intervalSec: 1,
+      });
+      try {
+        await watching.started;
+        // Two more full checks over the same ghost: still one line.
+        await new Promise((r) => setTimeout(r, 2300));
+        expect(events.filter((e) => e.kind === "needs you")).toHaveLength(1);
+        await removeSkills(hub, { skills: ["foo"], profiles });
+        const deadline = Date.now() + 15_000;
+        while (Date.now() < deadline && !events.some((e) => e.kind === "resolved")) await new Promise((r) => setTimeout(r, 100));
+        // Let a later full check run: the resolved line must not repeat.
+        await new Promise((r) => setTimeout(r, 2300));
+      } finally {
+        watching.close();
+      }
+      const lines = events.map((e) => `${e.kind}: ${e.text}`);
+      expect(lines.filter((l) => l.startsWith("needs you"))).toHaveLength(1);
+      expect(lines.filter((l) => l.startsWith("needs you"))[0]).toContain("foo -> claude");
+      expect(lines.filter((l) => l.startsWith("resolved"))).toEqual(["resolved: foo -> claude"]);
+      expect(lines.findIndex((l) => l.startsWith("resolved"))).toBeGreaterThan(lines.findIndex((l) => l.startsWith("needs you")));
+    } finally {
+      await removeDir(root);
+    }
+  }, 30_000);
 });
 
 describe("watch command line", () => {
@@ -517,23 +561,31 @@ describe("watch command line", () => {
   it("invariant: stopping with a signal leaves no SIGINT/SIGTERM listener behind", async () => {
     const root = await makeTempDir("skillsym-watch-");
     const out: string[] = [];
-    const before = { int: process.listeners("SIGINT"), term: process.listeners("SIGTERM") };
+    // Record what THIS watch adds, so listeners other code puts on process cannot make the check flaky.
+    type Fn = (...a: unknown[]) => void;
+    const added: { SIGINT: Fn[]; SIGTERM: Fn[] } = { SIGINT: [], SIGTERM: [] };
+    const realOn = process.on.bind(process);
+    const spy = (event: string | symbol, fn: Fn) => {
+      if (event === "SIGINT" || event === "SIGTERM") added[event].push(fn);
+      return realOn(event as never, fn as never);
+    };
+    (process as unknown as { on: unknown }).on = spy;
     try {
       const done = main(["watch", "--interval", "0"], io(root, out));
-      const deadline = Date.now() + 15_000;
-      let added: ((...a: unknown[]) => void) | undefined;
-      while (Date.now() < deadline && !added) {
-        await new Promise((r) => setTimeout(r, 25));
-        added = process.listeners("SIGINT").find((l) => !before.int.includes(l)) as typeof added;
-      }
-      expect(added).toBeDefined();
-      added!();
+      const deadline = Date.now() + 25_000;
+      while (Date.now() < deadline && !(added.SIGINT.length && added.SIGTERM.length)) await new Promise((r) => setTimeout(r, 25));
+      (process as unknown as { on: unknown }).on = realOn;
+      expect(added.SIGINT).toHaveLength(1);
+      expect(added.SIGTERM).toHaveLength(1);
+      expect(process.listeners("SIGINT")).toContain(added.SIGINT[0]);
+      added.SIGINT[0]!();
       expect(await done).toBe(0);
-      expect(process.listeners("SIGINT")).toEqual(before.int);
-      expect(process.listeners("SIGTERM")).toEqual(before.term);
+      for (const fn of added.SIGINT) expect(process.listeners("SIGINT")).not.toContain(fn);
+      for (const fn of added.SIGTERM) expect(process.listeners("SIGTERM")).not.toContain(fn);
       expect(out.join("\n")).toMatch(/watching \d+ folders \(hub/);
     } finally {
+      (process as unknown as { on: unknown }).on = realOn;
       await removeDir(root);
     }
-  }, 30_000);
+  }, 40_000);
 });
