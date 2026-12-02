@@ -222,7 +222,7 @@ registered; rename one of them. A registered skill whose folder you deleted by h
 | `skillsym add <owner/repo> [-s skill] --upstream <skill>` | Watch an upstream repo for a combined/orchestrator skill without touching its adapted hub files. |
 | `skillsym assign <skill...> -a <agents>` | Link hub skills into agents' folders. |
 | `skillsym list [-a agents]` / `ls` | List hub skills, their agents, and where linked/remote skills come from. A skill whose hub folder is gone is marked `(missing)` (`missing: true` in `--json`). |
-| `skillsym open <skill>` | Print a skill's folder and open it in `$EDITOR`, or your file manager. A `--link` skill opens in your library. If the skill's folder is missing, it says so and exits 2 instead of opening anything. |
+| `skillsym open [<skill>] [-a <agent>]` | Print a folder and open it in `$EDITOR`, or your file manager: the hub's skills folder, a skill's hub folder (a `--link` skill opens in your library), an agent's skills folder (`-a`, one agent; `agy` opens the folder of its `skills.json`), or the agent's folder with the skill selected. If a folder is missing, or the skill is not linked into that agent, it says so and exits 2. Without a terminal, or with `--json`, it only prints the path. |
 | `skillsym status [skill...] [-a agents] [--only states] [--all]` | Show links by status: what needs attention, unmanaged skills, news from linked libraries, and a count. `--all` also lists links that are fine; `--only` and names narrow it. |
 | `skillsym check` | Same as `status`, but exits 1 if anything is not in sync (for CI and scripts). |
 | `skillsym sync [skill...] [-a agents] [--dry-run]` | Repair drift, optionally only for those skills or agents. Fixes what it can decide alone and asks about the rest. Also registers skill folders you created in the hub (see [Skills you create in the hub](#skills-you-create-in-the-hub)). |
@@ -236,6 +236,7 @@ registered; rename one of them. A registered skill whose folder you deleted by h
 | `skillsym lib` / `library` | List your libraries. Also `lib open <name>`, `lib unlink <name>` and `lib rm <name>`; see [Your own library](#your-own-library). |
 | `skillsym completion <shell>` | Print the script that turns on Tab: `powershell`, `bash` or `zsh`. |
 | `skillsym config` | Show the config file's location and every agent with its skills folder. |
+| `skillsym config open` | Open `config.json` in `$EDITOR`, or your default app (the starter file is created if missing). Without a terminal, or with `--json`, it only prints the path. |
 | `skillsym config add <id> <folder>` / `config remove <id>` | Add an agent, or take one out (not while skills are assigned to it). |
 | `skillsym eject [--dry-run]` | Stop using skillsym: replace every link with a real copy. |
 | `skillsym eject <skill...> [-a agents]` / `eject -a <agents>` | Give back only these: their links become real copies of the latest hub version, and everything else stays managed. |

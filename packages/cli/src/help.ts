@@ -64,13 +64,25 @@ Examples:
   skillsym list
   skillsym list -a codex`,
 
-  open: `Usage: skillsym open <skill>
+  open: `Usage: skillsym open [<skill>] [-a <agent>]
 
-Print a skill's folder and open it in $VISUAL or $EDITOR, or your file manager if neither is set. A --link skill
-opens in your library, where it really lives. Without a terminal it only prints the path.
+Print a folder and open it: in $VISUAL or $EDITOR, or your file manager if neither is set. Without a terminal, or
+with --json, it only prints the path.
+
+  open                    The hub's skills folder
+  open <skill>            The skill's hub folder. A --link skill opens in your library, where it really lives
+  open -a <agent>         The agent's skills folder (a skills-json agent: the folder holding its skills.json)
+  open <skill> -a <agent> The agent's folder with that skill's entry selected in your file manager
+
+Options:
+  -a, --agent <id>   One agent only (a list or '*' is refused)
+                     ids: claude, codex, cursor, gemini, antigravity (agy), universal
 
 Examples:
-  skillsym open research`,
+  skillsym open
+  skillsym open research
+  skillsym open -a claude
+  skillsym open research -a codex`,
 
   status: `Usage: skillsym status [skill...] [options]
 
@@ -266,12 +278,14 @@ Examples:
 Open a new terminal afterwards. Your shell files are only changed by the command you run. In PowerShell, create $PROFILE first if
 you have none, and your execution policy must allow it to run.`,
 
-  config: `Usage: skillsym config [add <id> <folder> | remove <id>]
+  config: `Usage: skillsym config [add <id> <folder> | remove <id> | open]
 
 Without arguments, show the config file's location and every agent with its skills folder.
 
   config add <id> <folder>  Add an agent. A folder may start with ~; a relative one is taken from where you are
   config remove <id>        Take an agent out; refused while skills are assigned to it. Its files are not touched
+  config open               Open the config file in $VISUAL or $EDITOR, else your default app (created if missing).
+                            Without a terminal, or with --json, it only prints the path
 
 To change a folder, or to set other fields such as alsoReads, edit the config file.
 
@@ -281,7 +295,8 @@ To change a folder, or to set other fields such as alsoReads, edit the config fi
 Examples:
   skillsym config
   skillsym config add windsurf ~/.windsurf/skills
-  skillsym config remove windsurf`,
+  skillsym config remove windsurf
+  skillsym config open`,
 
   watch: `Usage: skillsym watch [options]
 
