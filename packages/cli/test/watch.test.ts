@@ -581,10 +581,10 @@ describe("watch command line", () => {
     // Record what THIS watch adds, so listeners other code puts on process cannot make the check flaky.
     type Fn = (...a: unknown[]) => void;
     const added: { SIGINT: Fn[]; SIGTERM: Fn[] } = { SIGINT: [], SIGTERM: [] };
-    const realOn = process.on.bind(process);
+    const realOn = process.on; // the original function, restored as-is
     const spy = (event: string | symbol, fn: Fn) => {
       if (event === "SIGINT" || event === "SIGTERM") added[event].push(fn);
-      return realOn(event as never, fn as never);
+      return realOn.call(process, event as never, fn as never);
     };
     (process as unknown as { on: unknown }).on = spy;
     try {
@@ -606,6 +606,7 @@ describe("watch command line", () => {
     } finally {
       (process as unknown as { on: unknown }).on = realOn;
       await removeDir(root);
+      expect(process.on).toBe(realOn);
     }
   }, 40_000);
 });

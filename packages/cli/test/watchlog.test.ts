@@ -39,10 +39,10 @@ async function until(check: () => boolean | Promise<boolean>, ms = 20_000): Prom
 async function watchWhile(args: string[], during: () => Promise<void>, interactive?: boolean): Promise<void> {
   // Record the SIGINT handler THIS watch adds, so the stop is exact even if other code adds listeners.
   const added: Fn[] = [];
-  const realOn = process.on.bind(process);
+  const realOn = process.on; // the original function, restored as-is
   (process as unknown as { on: unknown }).on = (event: string | symbol, fn: Fn) => {
     if (event === "SIGINT") added.push(fn);
-    return realOn(event as never, fn as never);
+    return realOn.call(process, event as never, fn as never);
   };
   let done: Promise<number> | undefined;
   try {
@@ -55,6 +55,7 @@ async function watchWhile(args: string[], during: () => Promise<void>, interacti
     (process as unknown as { on: unknown }).on = realOn;
     for (const stop of added) stop();
   }
+  expect(process.on).toBe(realOn);
   expect(added).toHaveLength(1);
   expect(await done).toBe(0);
 }
