@@ -120,6 +120,8 @@ export interface Io {
   interactive?: boolean;
   /** Ask one question and return the typed answer. Rejects with PromptCancelled on Ctrl+C or end of input. */
   ask?: (question: string) => Promise<string>;
+  /** Stops a long-running command (`watch`) like Ctrl+C does; for callers that run the CLI in-process. */
+  signal?: AbortSignal;
 }
 
 /** The user pressed Ctrl+C (or input ended) at a question: nothing they answered is applied. */
@@ -2057,8 +2059,12 @@ async function runWatch(hub: Hub, agents: string[], io: Io, homedir: string, opt
     const stop = () => {
       process.off("SIGINT", stop);
       process.off("SIGTERM", stop);
+      io.signal?.removeEventListener("abort", stop);
       resolve();
     };
+    // io.signal: a deterministic stop for callers running watch in-process (tests); already aborted = stop now.
+    if (io.signal?.aborted) return stop();
+    io.signal?.addEventListener("abort", stop, { once: true });
     process.on("SIGINT", stop);
     process.on("SIGTERM", stop);
   });

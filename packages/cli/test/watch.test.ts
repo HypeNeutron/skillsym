@@ -548,12 +548,13 @@ describe("watch resolved, end to end", () => {
 });
 
 describe("watch command line", () => {
-  function io(root: string, out: string[] = []): Io {
+  function io(root: string, out: string[] = [], signal?: AbortSignal): Io {
     const userHome = path.join(root, "user");
     return {
       stdout: (l) => void out.push(l),
       stderr: () => {},
       env: { SKILLSYM_HOME: path.join(root, "hub"), HOME: userHome, USERPROFILE: userHome },
+      ...(signal ? { signal } : {}),
     };
   }
 
@@ -587,8 +588,10 @@ describe("watch command line", () => {
       return realOn.call(process, event as never, fn as never);
     };
     (process as unknown as { on: unknown }).on = spy;
+    // Safety net only: if anything below fails before the SIGINT handler runs, abort so the watch never keeps running.
+    const safety = new AbortController();
     try {
-      const done = main(["watch", "--interval", "0"], io(root, out));
+      const done = main(["watch", "--interval", "0"], io(root, out, safety.signal));
       // Wait for the listeners AND the start line: under a loaded full run the first run can still be going
       // when the listeners are in place, and stopping then (correctly) prints nothing.
       const started = () => /watching \d+ folders? \(hub/.test(out.join("\n"));
@@ -605,8 +608,32 @@ describe("watch command line", () => {
       expect(out.join("\n")).toMatch(/watching \d+ folders? \(hub/);
     } finally {
       (process as unknown as { on: unknown }).on = realOn;
+      safety.abort();
       await removeDir(root);
       expect(process.on).toBe(realOn);
+    }
+  }, 40_000);
+
+  it("io.signal stops watch like Ctrl+C, and an already aborted signal stops it at once; no listener is left", async () => {
+    const root = await makeTempDir("skillsym-watch-");
+    const out: string[] = [];
+    const counts = () => [process.listenerCount("SIGINT"), process.listenerCount("SIGTERM")];
+    const before = counts();
+    try {
+      const ctl = new AbortController();
+      const done = main(["watch", "--interval", "0"], io(root, out, ctl.signal));
+      const deadline = Date.now() + 25_000;
+      while (Date.now() < deadline && !/watching \d+ folders? \(hub/.test(out.join("\n"))) await new Promise((r) => setTimeout(r, 25));
+      ctl.abort();
+      expect(await done).toBe(0);
+      expect(counts()).toEqual(before);
+
+      const pre = new AbortController();
+      pre.abort();
+      expect(await main(["watch", "--interval", "0"], io(root, [], pre.signal))).toBe(0);
+      expect(counts()).toEqual(before);
+    } finally {
+      await removeDir(root);
     }
   }, 40_000);
 });

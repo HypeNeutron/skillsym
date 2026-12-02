@@ -20,14 +20,14 @@ afterEach(async () => {
   await removeDir(root);
 });
 
-const io = (interactive?: boolean): Io => ({
+const io = (interactive?: boolean, signal?: AbortSignal): Io => ({
   stdout: (l) => void out.push(l),
   stderr: () => {},
   env: { SKILLSYM_HOME: hub.home, HOME: path.join(root, "user"), USERPROFILE: path.join(root, "user") },
   ...(interactive === undefined ? {} : { interactive }),
+  ...(signal ? { signal } : {}),
 });
 
-type Fn = (...a: unknown[]) => void;
 const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
 async function until(check: () => boolean | Promise<boolean>, ms = 20_000): Promise<void> {
   const end = Date.now() + ms;
@@ -35,28 +35,17 @@ async function until(check: () => boolean | Promise<boolean>, ms = 20_000): Prom
   expect(await check()).toBe(true);
 }
 
-/** Run `skillsym watch <args>` in this process until `during` is done, then stop it with SIGINT. */
+/** Run `skillsym watch <args>` in this process until `during` is done, then stop it through its io.signal. */
 async function watchWhile(args: string[], during: () => Promise<void>, interactive?: boolean): Promise<void> {
-  // Record the SIGINT handler THIS watch adds, so the stop is exact even if other code adds listeners.
-  const added: Fn[] = [];
-  const realOn = process.on; // the original function, restored as-is
-  (process as unknown as { on: unknown }).on = (event: string | symbol, fn: Fn) => {
-    if (event === "SIGINT") added.push(fn);
-    return realOn.call(process, event as never, fn as never);
-  };
-  let done: Promise<number> | undefined;
+  // A deterministic stop handle: aborting works whether or not watch has started, so it is never left running.
+  const stop = new AbortController();
+  const done = main(["watch", "--interval", "0", ...args], io(interactive, stop.signal));
   try {
-    done = main(["watch", "--interval", "0", ...args], io(interactive));
-    await until(() => added.length > 0 && out.some((l) => /watching \d+ folders?/.test(l)));
-    (process as unknown as { on: unknown }).on = realOn;
+    await until(() => out.some((l) => /watching \d+ folders?/.test(l)));
     await during();
   } finally {
-    // Whatever failed above, never leave the watch running: stop it with its own handler.
-    (process as unknown as { on: unknown }).on = realOn;
-    for (const stop of added) stop();
+    stop.abort();
   }
-  expect(process.on).toBe(realOn);
-  expect(added).toHaveLength(1);
   expect(await done).toBe(0);
 }
 
