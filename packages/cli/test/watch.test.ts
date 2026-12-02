@@ -433,6 +433,16 @@ describe("watch with a real hub", () => {
     expect(t.specs.filter((s) => s.dir === path.join(userHome, ".cursor", "skills"))).toEqual([]);
   });
 
+  it("targets: the hub's generated skills-json file is watched even when that agent is not installed", async () => {
+    // No ~/.gemini: antigravity is not installed, but <hub>/antigravity-skills.json is still a watch target.
+    const t = await resolveWatchTargets(hub, builtinAgents(userHome));
+    expect(t.agents).not.toContain("antigravity");
+    expect(t.specs).toContainEqual({ dir: path.dirname(hub.skillsDir), recursive: false, file: "antigravity-skills.json" });
+    // -a still limits it.
+    const onlyClaude = await resolveWatchTargets(hub, builtinAgents(userHome), ["claude"]);
+    expect(onlyClaude.specs.filter((s) => s.file === "antigravity-skills.json")).toEqual([]);
+  });
+
   it("deleting an agent's link: one run restores it and prints one `fixed` line", async () => {
     const events: WatchEvent[] = [];
     const profiles = builtinAgents(userHome);
@@ -572,8 +582,11 @@ describe("watch command line", () => {
     (process as unknown as { on: unknown }).on = spy;
     try {
       const done = main(["watch", "--interval", "0"], io(root, out));
+      // Wait for the listeners AND the start line: under a loaded full run the first run can still be going
+      // when the listeners are in place, and stopping then (correctly) prints nothing.
+      const started = () => /watching \d+ folders \(hub/.test(out.join("\n"));
       const deadline = Date.now() + 25_000;
-      while (Date.now() < deadline && !(added.SIGINT.length && added.SIGTERM.length)) await new Promise((r) => setTimeout(r, 25));
+      while (Date.now() < deadline && !(added.SIGINT.length && added.SIGTERM.length && started())) await new Promise((r) => setTimeout(r, 25));
       (process as unknown as { on: unknown }).on = realOn;
       expect(added.SIGINT).toHaveLength(1);
       expect(added.SIGTERM).toHaveLength(1);

@@ -269,13 +269,12 @@ export async function resolveWatchTargets(hub: Hub, profiles: AgentProfile[], on
   };
   for (const p of profiles) {
     if (only?.length && !only.includes(p.id)) continue;
+    // The hub's generated skills-json file is skillsym's own, so it is watched whether or not the agent is installed.
+    if (agentDelivery(p) === "skills-json") addFile(generatedManifestPath(hub, p.id));
     if (!(await isAgentInstalled(p))) continue;
     agents.push(p.id);
     if (isDir(p.skillsDir) && !specs.some((s) => s.dir === p.skillsDir && !s.file)) specs.push({ dir: p.skillsDir, recursive: false });
-    if (agentDelivery(p) === "skills-json") {
-      addFile(generatedManifestPath(hub, p.id));
-      if (p.skillsJsonPath) addFile(p.skillsJsonPath);
-    }
+    if (agentDelivery(p) === "skills-json" && p.skillsJsonPath) addFile(p.skillsJsonPath);
   }
   return { specs, agents };
 }
