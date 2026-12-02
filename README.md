@@ -21,7 +21,7 @@ without copying files around.
 - **No telemetry, no background network calls.** `status`, `check` and `sync` stay 100% offline; `git` contacts a
   remote only when you explicitly pass one to `add` or run `update`.
 
-> Status: **0.2.0**, the command line tool. See the [Roadmap](#roadmap) for what may come next.
+> Status: **0.3.0**, the command line tool. See the [Roadmap](#roadmap) for what may come next.
 
 ## Requirements
 
@@ -257,7 +257,7 @@ Options:
 | `--mark-reviewed` | With `update`: advance watched orchestrator upstream commits after inspecting their diff. |
 | `-y, --yes` | Never ask. Conflicts are reported and left alone; `remove` and `eject` proceed. |
 | `-g, --global` | User-level skills (the default). |
-| `-p, --project` | Project-level skills — arrives in v0.2. |
+| `-p, --project` | Project-level skills: not available yet (see the [Roadmap](#roadmap)). |
 | `--json` | Machine-readable output. |
 | `-h, --help` | Show the commands and options. |
 | `-v, --version` | Show the version. |
@@ -499,7 +499,7 @@ The ideas so far:
 - Real copies for agents that neither read links nor support `skills.json`, kept up to date by `sync` (`antigravity` already uses `skills-json` delivery).
 - Project-level skills (`-p`).
 - Groups of skills, and choosing skills with the arrow keys.
-- A background watcher that notices drift as it happens.
+- Extend `skillsym watch` to notice drift as it happens (deleted links, ghost skills, edited `skills.json`), not only new hub skills.
 
 Teams: if you want to share a skill library across a team, see drift across everyone's machines, or roll out a new
 version gradually, please tell us what you need in an issue labelled `teams`.

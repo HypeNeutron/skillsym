@@ -184,7 +184,7 @@ Options:
   --mark-reviewed    With update: mark watched orchestrator upstream changes as reviewed
   -y, --yes          Never ask questions: sync/import conflicts are reported and left alone; remove and eject proceed
   -g, --global       User-level skills (the default; accepted for familiarity with npx skills)
-  -p, --project      Project-level skills: not available until v0.2
+  -p, --project      Project-level skills: not available yet (see the Roadmap)
   --json             Machine-readable output
   -h, --help        Show this help
   -v, --version     Show version
@@ -385,7 +385,7 @@ async function run(argv: string[], io: Io, json: boolean): Promise<ExitCode> {
 
   if (values.project) {
     throw new UsageError(
-      "Project scope (-p, --project) arrives in v0.2. For now skillsym manages user-level skills only (the default, -g).",
+      "Project scope (-p, --project) is not available yet; it is on the Roadmap. For now skillsym manages user-level skills only (the default, -g).",
     );
   }
 

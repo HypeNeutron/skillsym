@@ -1,14 +1,18 @@
 # Changelog
 
-## Unreleased
+## 0.3.0 — 2026-12-02
 
 ### Added
 - **`agy` is short for `antigravity`** wherever `-a` takes agent ids; manifests and output keep `antigravity`. Every `-a` help line now lists the built-in ids.
+- **Progress while `update` and `add <owner/repo>` work**: a terminal now shows `Checking N skills…` and one `fetching <source> …` / `fetched <source> (1.4s)` pair per repository cloned, fetched or pulled, on stderr. Piped output, `--json` and stdout are unchanged. The core exposes this as an `onProgress` option (`ProgressEvent`).
 
 ### Fixed
 - **Ghost skills** (registered, but the hub folder was deleted outside skillsym): `status`/`check` reported them as synced for `antigravity` (skills-json); they are now `dangling` (with advice to restore the folder or `skillsym remove` the skill, not to `sync`) and `check` exits 1. `list` marks them `(missing)` (`missing: true` in `--json`), and `open` explains the folder is missing instead of opening another folder (Windows opened Documents). `skillsym remove <name>` cleans them up.
 - `watch` no longer leaves a signal listener behind when it stops.
-- **Progress while `update` and `add <owner/repo>` work**: a terminal now shows `Checking N skills…` and one `fetching <source> …` / `fetched <source> (1.4s)` pair per repository cloned, fetched or pulled, on stderr. Piped output, `--json` and stdout are unchanged. The core exposes this as an `onProgress` option (`ProgressEvent`).
+
+### Changed
+- **`check` exits 1 for ghost skills** (registered skills whose hub folder was deleted), which it used to report as synced for `antigravity`.
+- `-p, --project` messages no longer promise a version; project-level skills stay on the Roadmap.
 
 ## 0.2.0 — 2026-12-01
 
