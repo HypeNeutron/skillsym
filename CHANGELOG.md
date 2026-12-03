@@ -1,15 +1,24 @@
 # Changelog
 
-## Unreleased
+## 0.4.0 — 2026-12-03
 
 ### Added
 - **`watch` detects and repairs drift** (not only new skills): it watches the hub, each installed agent's skills folder and the `skills-json` files, runs a full check every `--interval` seconds (default 600; `0` = off), and prints one line per event: `fixed`, `needs you` (once while the problem lasts) and `resolved`. A link skillsym created and you deleted is put back, with a hint: `fixed <skill> -> <agent>: link was deleted, re-linked (to stop using <skill> in <agent>: skillsym remove <skill> -a <agent>)`. `--report-only` changes nothing and reports repairs as `needs you` lines.
 - **`watch` log, state file and status line**: without a terminal, watch appends ISO-timestamped lines to `<hub>/watch.log` (rotated to `watch.log.1` past 1 MB; `--log <file>` / `--log -`) and keeps `<hub>/watch.json` (removed on a clean stop). `skillsym status` starts with `watch: running since 09:12 · last check 2 min ago · 1 needs you (see <log>)` or `watch: not running (last check 3 h ago)`; `status --json` has `watch`. `check` exit codes are unchanged.
 - **`skillsym open` forms and `skillsym config open`**: open the hub's skills folder, a skill, an agent's skills folder (`-a`) or `config.json`; without a terminal, or with `--json`, they only print the path. Tab completes `config open`.
 
+### Changed
+- **`watch` puts back links you delete by hand** while the skill is still assigned; 0.3.0 left them alone. To stop using a skill in an agent, run `skillsym remove <skill> -a <agent>`, or use `watch --report-only`.
+- **`watch` prints different lines** (`watching`, `fixed`, `needs you`, `resolved`, each with a time). Scripts that read the old lines need updating.
+- `skillsym open` without a name opens the hub's skills folder; it used to exit 2.
+- `sync -y` exits 1 when the only problem is a ghost skill on `antigravity`.
+- `list` and `status` text ends with a hint about `open`, and `status` starts with a `watch:` line while `watch` is running, or after it was killed without a clean stop. `--json` has no hint.
+- On Windows, an editor that is a `.cmd` or `.bat` file (such as `EDITOR=code`) is no longer started; `open` and `config open` use Explorer instead, and `import` prints the merge folder without opening it. Point `EDITOR` at an `.exe` to keep using the editor.
+
 ### Fixed
 - **`sync` reports skills-json ghosts**: a registered skill whose hub folder was deleted is now reported as a conflict for `antigravity` (skills-json delivery) too, like for folder agents, instead of silently; `sync -y` exits 1 and lists every agent.
-- **No shell when launching editors and file managers** (security): `open` and `config open` no longer go through `cmd /c` on Windows, and `$EDITOR` is never run through a shell, so a path or an `$EDITOR` value cannot inject commands. `EDITOR=code` on Windows (a `.cmd` shim that needs a shell) falls back to Explorer instead.
+- **Security: `$VISUAL`/`$EDITOR` is no longer started through a shell.** In 0.1.0, 0.2.0 and 0.3.0, `open`, and `import` when it opens a merge folder, passed the folder path through a shell, so a crafted path could run a command. Editors now start directly, with the path as one argument. Upgrading is recommended.
+- `watch` finishes a check that is still running before it exits, so nothing changes after it has stopped.
 
 ## 0.3.0 — 2026-12-02
 
