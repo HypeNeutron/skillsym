@@ -208,6 +208,15 @@ describe("editor launch: no shell", () => {
   it("an empty editor value launches nothing", () => {
     expect(launchEditor("", "/x", "linux", () => { throw new Error("no"); })).toBe(false);
   });
+
+  it("does not set windowsHide on Linux and keeps shell off", () => {
+    const calls: { cmd: string; args: string[]; opts: Record<string, unknown> }[] = [];
+    expect(launchEditor("code --wait", "/tmp/x", "linux", (cmd, args, opts) => void calls.push({ cmd, args, opts }))).toBe(true);
+    expect(calls).toHaveLength(1);
+    expect(calls[0]!.opts.shell).toBe(false);
+    expect(calls[0]!.opts.windowsHide).toBeUndefined();
+    expect(calls[0]!.opts).toEqual({ detached: true, stdio: "ignore", shell: false });
+  });
 });
 
 describe("Windows editor is resolved on PATH before launching", () => {
@@ -227,9 +236,29 @@ describe("Windows editor is resolved on PATH before launching", () => {
     expect(calls).toEqual([{ cmd: path.win32.join("C:/bin", "notepad.EXE"), args: ["-x", "C:/a b/&c"], shell: false }]);
   });
 
+  it("EDITOR=notepad does not set windowsHide so GUI editors open visibly on Windows", () => {
+    const calls: Record<string, unknown>[] = [];
+    const ok = launchEditor("notepad -x", "C:/a b/&c", "win32", (_cmd, _args, opts) => void calls.push(opts as unknown as Record<string, unknown>), lookup);
+    expect(ok).toBe(true);
+    expect(calls).toHaveLength(1);
+    expect(calls[0]!.shell).toBe(false);
+    expect(calls[0]!.windowsHide).toBeUndefined();
+    expect(calls[0]).toEqual({ detached: true, stdio: "ignore", shell: false });
+  });
+
   it("an editor that is not on PATH launches nothing", () => {
     const calls: { cmd: string; args: string[]; shell: unknown }[] = [];
     expect(launchEditor("ghost-editor", "C:/x", "win32", start(calls), lookup)).toBe(false);
     expect(calls).toHaveLength(0);
+  });
+});
+
+describe("openerSpawnOptions: visible window with no shell", () => {
+  it("does not set windowsHide and keeps shell off, detached, and stdio ignored", async () => {
+    const mod = (await import("../dist/main.js")) as Record<string, unknown>;
+    expect(typeof mod.openerSpawnOptions).toBe("function");
+    const opts = (mod.openerSpawnOptions as () => Record<string, unknown>)();
+    expect(opts.windowsHide).toBeUndefined();
+    expect(opts).toEqual({ detached: true, stdio: "ignore", shell: false });
   });
 });
