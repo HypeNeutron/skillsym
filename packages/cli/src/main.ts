@@ -1467,7 +1467,7 @@ export function launchEditor(
   editor: string,
   target: string,
   platform: string,
-  start: (cmd: string, args: string[], opts: { detached: true; stdio: "ignore"; shell: false; windowsHide: true }) => void,
+  start: (cmd: string, args: string[], opts: { detached: true; stdio: "ignore"; shell: false }) => void,
   lookup: { env: { PATH?: string | undefined; PATHEXT?: string | undefined }; exists: (file: string) => boolean } = { env: process.env, exists: existsSync },
 ): boolean {
   const [word, ...args] = parseEditorCommand(editor);
@@ -1480,7 +1480,7 @@ export function launchEditor(
     cmd = found;
   }
   try {
-    start(cmd, [...args, target], { detached: true, stdio: "ignore", shell: false, windowsHide: true });
+    start(cmd, [...args, target], openerSpawnOptions());
     return true;
   } catch {
     // Opening an editor is a convenience; the printed instructions are enough.
@@ -1515,9 +1515,14 @@ export function openerCommand(platform: string, kind: "folder" | "file" | "selec
   return { cmd: "xdg-open", args: [kind === "select" ? path.dirname(target) : target] };
 }
 
+/** Spawn options for GUI openers and editors: detached, unawaited, no shell, and visible on Windows. */
+export function openerSpawnOptions(): { detached: true; stdio: "ignore"; shell: false } {
+  return { detached: true, stdio: "ignore", shell: false };
+}
+
 function launch(command: string, args: string[]): void {
   try {
-    spawn(command, args, { detached: true, stdio: "ignore", windowsHide: true })
+    spawn(command, args, openerSpawnOptions())
       .on("error", () => {})
       .unref();
   } catch {
