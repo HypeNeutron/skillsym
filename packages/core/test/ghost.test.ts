@@ -9,6 +9,7 @@ import {
   listSkills,
   openHub,
   readManifest,
+  removeDirLink,
   removeSkills,
   planSync,
   scanStatus,
@@ -97,5 +98,13 @@ describe("ghost skills (manifest entry, hub folder deleted)", () => {
     expect(result.actions.filter((a) => a.agents.includes("antigravity"))).toEqual([]);
     expect(await fs.readFile(genPath, "utf8")).toBe(before);
     expect(JSON.stringify(JSON.parse(before))).toContain("alive");
+  });
+
+  it("planSync classifies a ghost whose owned claude link was also removed as hub-skill-missing (not missing-owned)", async () => {
+    await removeDirLink(path.join(userHome, ".claude", "skills", "ghost"));
+    const plan = await planSync(hub, { profiles });
+    const claudeConflicts = plan.conflicts.filter((c) => c.skill === "ghost" && c.agents.includes("claude"));
+    expect(claudeConflicts).toHaveLength(1);
+    expect(claudeConflicts[0]!.type).toBe("hub-skill-missing");
   });
 });

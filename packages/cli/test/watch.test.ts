@@ -501,6 +501,51 @@ describe("watch with a real hub", () => {
     const second = await run();
     expect(second.problems).toHaveLength(1);
   });
+
+  it("ghost with deleted owned link reports hub-skill-missing and does not create a dangling link", async () => {
+    await fs.rm(path.join(hub.skillsDir, "foo"), { recursive: true, force: true });
+    await removeDirLink(linkPath());
+    const run = makeWatchRun(hub, { agents: [], reportOnly: false, homedir: userHome });
+    const result = await run();
+    expect(result.fixed).toEqual([]);
+    expect(result.problems).toMatchObject([{ skill: "foo", agent: "claude", kind: "hub-skill-missing" }]);
+    expect(await readLinkTarget(linkPath())).toBeNull();
+  });
+
+  it("skills-json restore hint lists multiple skills separated by spaces, not commas", async () => {
+    const geminiConfig = path.join(userHome, ".gemini", "config");
+    await fs.mkdir(geminiConfig, { recursive: true });
+    await addSkill(hub, await makeSkill(path.join(root, "src"), "zoo"));
+    await assignSkills(hub, { skills: ["foo", "zoo"], agents: ["antigravity"], profiles: builtinAgents(userHome) });
+    const skillsJsonPath = path.join(geminiConfig, "skills.json");
+    await fs.writeFile(skillsJsonPath, "{}", "utf8");
+    const run = makeWatchRun(hub, { agents: [], reportOnly: false, homedir: userHome });
+    const result = await run();
+    expect(result.problems).toEqual([]);
+    expect(result.fixed).toHaveLength(1);
+    expect(result.fixed[0]!.agent).toBe("antigravity");
+    expect(result.fixed[0]!.what).toContain("skillsym remove foo zoo -a antigravity");
+  });
+
+  it("deleting a covering agent link restores it without link+unlink churn on the covered agent", async () => {
+    await fs.mkdir(path.join(userHome, ".cursor"), { recursive: true });
+    await assignSkills(hub, { skills: ["foo"], agents: ["claude", "cursor"], profiles: builtinAgents(userHome) });
+    const cursorLink = path.join(userHome, ".cursor", "skills", "foo");
+    expect(await readLinkTarget(cursorLink)).toBeNull();
+
+    await removeDirLink(linkPath());
+    const run = makeWatchRun(hub, { agents: [], reportOnly: false, homedir: userHome });
+    const first = await run();
+    expect(first.problems).toEqual([]);
+    expect(first.fixed).toHaveLength(1);
+    expect(first.fixed[0]!.agent).toBe("claude");
+    expect(first.fixed[0]!.what).toContain("link was deleted, re-linked");
+    expect(await readLinkTarget(linkPath())).toBe(path.join(hub.skillsDir, "foo"));
+    expect(await readLinkTarget(cursorLink)).toBeNull();
+
+    const second = await run();
+    expect(second).toEqual({ fixed: [], problems: [] });
+  });
 });
 
 describe("watch resolved, end to end", () => {

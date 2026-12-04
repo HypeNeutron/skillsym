@@ -189,8 +189,8 @@ async function planEntry(hub: Hub, state: State, e: StatusEntry, plan: SyncPlan)
       if (!e.owned) plan.actions.push({ type: "record", ...base });
       return;
     case "missing":
-      if (e.owned) return void conflict("missing-owned", "skillsym's link was removed; restore it or drop the assignment");
       if (!(await isDirectory(target))) return void conflict("hub-skill-missing", `the hub has no folder for "${e.skill}"`);
+      if (e.owned) return void conflict("missing-owned", "skillsym's link was removed; restore it or drop the assignment");
       return void plan.actions.push({ type: "link", ...base });
     case "dangling":
       if (!(await isDirectory(target))) return void conflict("hub-skill-missing", `the hub has no folder for "${e.skill}"`);
