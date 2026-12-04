@@ -1467,7 +1467,7 @@ export function launchEditor(
   editor: string,
   target: string,
   platform: string,
-  start: (cmd: string, args: string[], opts: { detached: true; stdio: "ignore"; shell: false; windowsHide: true }) => void,
+  start: (cmd: string, args: string[], opts: { detached: true; stdio: "ignore"; shell: false }) => void,
   lookup: { env: { PATH?: string | undefined; PATHEXT?: string | undefined }; exists: (file: string) => boolean } = { env: process.env, exists: existsSync },
 ): boolean {
   const [word, ...args] = parseEditorCommand(editor);
@@ -1480,7 +1480,7 @@ export function launchEditor(
     cmd = found;
   }
   try {
-    start(cmd, [...args, target], { detached: true, stdio: "ignore", shell: false, windowsHide: true });
+    start(cmd, [...args, target], openerSpawnOptions());
     return true;
   } catch {
     // Opening an editor is a convenience; the printed instructions are enough.
@@ -1515,9 +1515,14 @@ export function openerCommand(platform: string, kind: "folder" | "file" | "selec
   return { cmd: "xdg-open", args: [kind === "select" ? path.dirname(target) : target] };
 }
 
+/** Spawn options for GUI openers and editors: detached, unawaited, no shell, and visible on Windows. */
+export function openerSpawnOptions(): { detached: true; stdio: "ignore"; shell: false } {
+  return { detached: true, stdio: "ignore", shell: false };
+}
+
 function launch(command: string, args: string[]): void {
   try {
-    spawn(command, args, { detached: true, stdio: "ignore", windowsHide: true })
+    spawn(command, args, openerSpawnOptions())
       .on("error", () => {})
       .unref();
   } catch {
@@ -1918,15 +1923,15 @@ export function makeWatchRun(hub: Hub, options: WatchRunOptions): () => Promise<
   return async () => {
     const { agents, reportOnly, homedir } = options;
     const choice: SyncOptions = { profiles: await loadProfiles(hub, homedir), ...(agents.length ? { agents } : {}) };
+    const preview = await planSync(hub, choice);
     // -a names the agents for new skills too; without it the saved newSkills.agents decides.
     if (agents.length) {
-      const preview = await planSync(hub, choice);
       choice.newSkillAgents = Object.fromEntries(preview.unregistered.filter((u) => !u.reason).map((u) => [u.name, agents]));
     }
     const fixed: WatchFix[] = [];
     const problems: WatchProblem[] = [];
     if (reportOnly) {
-      const plan = await planSync(hub, choice);
+      const plan = agents.length ? await planSync(hub, choice) : preview;
       for (const r of plan.registrations) problems.push({ skill: r.skill, agent: r.agents.join(", "), kind: "would-register", message: "would register and link the new skill" });
       for (const a of plan.actions) {
         for (const agent of a.agents.length ? a.agents : [""]) problems.push({ skill: a.skill, agent, kind: `would-${a.type}`, message: ACTION_TEXT[a.type][0] });
@@ -1935,6 +1940,26 @@ export function makeWatchRun(hub: Hub, options: WatchRunOptions): () => Promise<
       problems.push(...unregisteredProblems(plan.unregistered));
       return { fixed, problems };
     }
+    const restoreDeleted = async (deleted: SyncConflict[]): Promise<Set<string>> => {
+      const failed = new Set<string>();
+      if (!deleted.length) return failed;
+      const resolved = await resolveConflicts(hub, deleted.map((c) => ({ path: c.path, choice: "restore" as const })), choice);
+      for (const [i, c] of deleted.entries()) {
+        const r = resolved[i];
+        if (r?.ok) {
+          const skillArgs = c.skill.split(",").map((s) => s.trim()).filter(Boolean).join(" ");
+          for (const agent of c.agents.length ? c.agents : [""]) {
+            fixed.push({ skill: c.skill, agent, what: `link was deleted, re-linked (to stop using ${c.skill} in ${agent}: skillsym remove ${skillArgs} -a ${agent})` });
+          }
+        } else {
+          failed.add(c.path);
+          problems.push(...conflictProblems({ ...c, message: `link was deleted and could not be restored: ${r?.error ?? "unknown error"}` }, false));
+        }
+      }
+      return failed;
+    };
+    // Restore missing owned links before sync() so agents covered by them do not get linked and then unlinked as duplicates.
+    const failedDeleted = await restoreDeleted(preview.conflicts.filter((c) => c.type === "missing-owned"));
     const result = await sync(hub, choice);
     for (const r of result.registrations) fixed.push({ skill: r.skill, agent: r.agents.join(", "), what: "new skill registered and linked" });
     for (const r of result.results) {
@@ -1942,18 +1967,7 @@ export function makeWatchRun(hub: Hub, options: WatchRunOptions): () => Promise<
       if (r.ok) fixed.push({ skill: r.skill, agent, what: FIX_TEXT[r.type] });
       else problems.push({ skill: r.skill, agent, kind: "failed", message: `${r.type} failed: ${r.error}` });
     }
-    const deleted = result.conflicts.filter((c) => c.type === "missing-owned");
-    if (deleted.length) {
-      const resolved = await resolveConflicts(hub, deleted.map((c) => ({ path: c.path, choice: "restore" as const })), choice);
-      for (const [i, c] of deleted.entries()) {
-        const r = resolved[i];
-        if (r?.ok) {
-          for (const agent of c.agents.length ? c.agents : [""]) {
-            fixed.push({ skill: c.skill, agent, what: `link was deleted, re-linked (to stop using ${c.skill} in ${agent}: skillsym remove ${c.skill} -a ${agent})` });
-          }
-        } else problems.push(...conflictProblems({ ...c, message: `link was deleted and could not be restored: ${r?.error ?? "unknown error"}` }, false));
-      }
-    }
+    await restoreDeleted(result.conflicts.filter((c) => c.type === "missing-owned" && !failedDeleted.has(c.path)));
     for (const c of result.conflicts) if (c.type !== "missing-owned") problems.push(...conflictProblems(c, false));
     problems.push(...unregisteredProblems(result.unregistered));
     return { fixed, problems };
