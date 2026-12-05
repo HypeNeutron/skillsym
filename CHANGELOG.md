@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.4.1 — 2026-12-05
+
+### Fixed
+- **`open` and `config open` on Windows**: removed `windowsHide: true` when spawning Explorer and GUI editors (`$VISUAL`/`$EDITOR`), so windows open visibly instead of staying hidden.
+- **`sync` ghost-skill conflict order**: when both a hub skill folder and an owned link are missing, `planSync` now reports `hub-skill-missing` before `missing-owned` so `watch`/`sync` does not try to restore a link to a deleted hub folder.
+- **`watch` restore-before-sync covered-agent churn**: `watch` now restores deleted owned links before running `sync`, avoiding extra link/unlink churn on covered agents (such as Cursor or Gemini reading a shared folder).
+- **`watch` multi-skill `skills-json` remove hint**: when restoring a deleted `skills-json` entry covering multiple skills, the printed `skillsym remove` hint now separates skill names with spaces instead of commas.
+
 ## 0.4.0 — 2026-12-03
 
 ### Added
