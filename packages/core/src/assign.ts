@@ -5,7 +5,7 @@ import { SkillsymError } from "./errors.js";
 import { pathExists } from "./fsutil.js";
 import { hashSkillDir } from "./hash.js";
 import type { Hub } from "./hub.js";
-import { createDirLink, readLinkTarget } from "./links.js";
+import { createDirLink, isBeyondLinks, readLinkTarget } from "./links.js";
 import { expandSkillNames, listUnregisteredSkills, registerHubSkillLocked } from "./skills.js";
 import { applySkillsJsonDelivery, findStateManifest, hasInheritsRef, readGeneratedFile, readTargetSkillsJson } from "./skills-json.js";
 import { withLock, type LockOptions } from "./lock.js";
@@ -145,6 +145,9 @@ export async function assignSkills(hub: Hub, options: AssignOptions): Promise<As
             continue;
           } else {
             try {
+              if (entry.mode === "source-link" && entry.source && (await isBeyondLinks(entry.source))) {
+                throw new Error(`${entry.source} is on a network share, and Windows links cannot lead there; to use a copy instead, run \`skillsym lib unlink\` for its library`);
+              }
               // Read the skill before linking it, so a failure leaves no link behind.
               await folderIsThere(target, check);
               hash ??= await hashSkillDir(target);

@@ -22,6 +22,7 @@
 - `add <repository>` no longer replaces a hub skill whose folder is on a drive that is not connected, and `remove` of one moves its hub link to backups instead of leaving it behind.
 - `update` no longer replaces a hub skill whose folder is on a drive that is not connected with a fresh copy, and `import` no longer takes an agent's copy for a new skill then.
 - `assign` no longer leaves an unrecorded link behind when the skill cannot be read, and no longer reports a `--link` skill as linked when its library is not there and the agent's `skills.json` cannot take it.
+- **`add <library> --link` on Windows stops when the library is on a network share** (`LIBRARY_ON_NETWORK`): Windows links cannot lead there, so the skills were registered but no linked agent could read them. Copy the library instead, or link it from a mapped drive for `antigravity` only, which needs no links. `assign` gives the same reason. A library that an earlier version linked from a `\\server\share` path can now be taken out with `lib unlink`, `lib rm` or `remove`.
 - A `--link` skill whose hub link is missing is no longer reported as a deleted hub folder, and `add <library> --link` now re-creates the link instead of answering "Already linked".
 
 ## 0.4.1 — 2026-12-05

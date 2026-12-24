@@ -28,7 +28,8 @@ export type ErrorCode =
   | "REMOTE_INVALID"
   | "REMOTE_FETCH_FAILED"
   | "HUB_LOOKS_EMPTY"
-  | "FOLDER_NOT_AVAILABLE";
+  | "FOLDER_NOT_AVAILABLE"
+  | "LIBRARY_ON_NETWORK";
 
 /** Every failure core reports to callers. Callers map it to output and exit codes. */
 export class SkillsymError extends Error {

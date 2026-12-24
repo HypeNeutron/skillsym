@@ -6,7 +6,7 @@ import { SkillsymError } from "./errors.js";
 import { isFile, pathExists } from "./fsutil.js";
 import type { Hub } from "./hub.js";
 import { hashSkillDir } from "./hash.js";
-import { createDirLink, readLinkTarget, removeDirLink } from "./links.js";
+import { createDirLink, dropDirLink, removeDirLink } from "./links.js";
 import { withLock, type LockOptions } from "./lock.js";
 import { readManifest, writeManifest, type Manifest } from "./manifest.js";
 import { folderChecker, folderIsThere } from "./reach.js";
@@ -316,7 +316,7 @@ async function adopt(hub: Hub, item: LibraryItem, stamp: string, options: Librar
 
 async function repoint(hub: Hub, name: string, source: string): Promise<SkillInfo> {
   const dest = path.join(hub.skillsDir, name);
-  if ((await readLinkTarget(dest)) !== null) await removeDirLink(dest);
+  await dropDirLink(dest);
   await createDirLink(source, dest);
   const manifest = await readManifest(hub.manifestPath);
   const entry = manifest.skills[name]!;

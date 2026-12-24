@@ -7,7 +7,7 @@ import { SkillsymError } from "./errors.js";
 import { pathExists, writeFileAtomic } from "./fsutil.js";
 import type { Hub } from "./hub.js";
 import { forgetLibrarySkill } from "./library.js";
-import { readLinkTarget, removeDirLink } from "./links.js";
+import { dropDirLink, readLinkTarget, removeDirLink } from "./links.js";
 import { withLock, type LockOptions } from "./lock.js";
 import { readManifest, writeManifest, type Manifest } from "./manifest.js";
 import { folderChecker } from "./reach.js";
@@ -289,7 +289,7 @@ async function leaveHub(hub: Hub, manifest: Manifest, name: string, dryRun: bool
   if (entry.mode === "source-link" && entry.source) left.library = entry.source;
   if (dryRun) return left;
   if (entry.mode === "source-link") {
-    if ((await readLinkTarget(target)) !== null) await removeDirLink(target);
+    await dropDirLink(target);
   } else if ((await check(target)) !== "gone") {
     left.backup = await moveToBackup(hub, target, "ejected", name, stamp);
   }
