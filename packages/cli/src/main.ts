@@ -35,6 +35,12 @@ import {
   abortImport,
   readPendingImport,
   removeSkills,
+  planClean,
+  applyClean,
+  backupStamp,
+  type CleanItem,
+  type CleanPlan,
+  type CleanResult,
   eject,
   initSkill,
   hubLocationWarnings,
@@ -170,6 +176,8 @@ Commands:
   lib open <name>               Print a library's folder and open it
   lib unlink <name>             Stop using a library but keep its skills: agents keep working on real hub copies
   lib rm <name>                 Remove a library's skills from the hub and every agent (asks first; files stay)
+  clean [--dry-run]             Remove what skills and libraries deleted outside skillsym left behind (lists it
+                                and asks first; the skill list is saved in backups)
   completion <shell>            Print the script that turns on Tab for skill names: powershell, bash or zsh
   config                        Show the config file's location and every agent with its skills folder
   config add <id> <folder>      Add an agent to the config file
@@ -195,7 +203,7 @@ Options:
   --link             With add: link to your library instead of copying (the library stays the source of truth)
   --upstream <skill> With add: watch a repo for an existing orchestrator skill without editing its files
   --mark-reviewed    With update: mark watched orchestrator upstream changes as reviewed
-  -y, --yes          Never ask questions: sync/import conflicts are reported and left alone; remove and eject proceed
+  -y, --yes          Never ask questions: sync/import conflicts are reported and left alone; remove, eject and clean proceed
   -g, --global       User-level skills (the default; accepted for familiarity with npx skills)
   -p, --project      Project-level skills: not available yet (see the Roadmap)
   --json             Machine-readable output
@@ -225,6 +233,7 @@ export const COMMAND_OPTIONS: Record<string, string[]> = {
   remove: ["agent", "skill", "all", "dry-run", "yes"],
   rm: ["agent", "skill", "all", "dry-run", "yes"],
   eject: ["agent", "skill", "dry-run", "yes"],
+  clean: ["dry-run", "yes"],
   config: [],
   open: ["agent"],
   completion: [],
@@ -435,9 +444,12 @@ async function run(argv: string[], io: Io, json: boolean): Promise<ExitCode> {
   const profiles = await loadProfiles(hub, userHome(io.env));
   // --all fills in what was not named: "--all -a codex" is every skill, for Codex only.
   const agents = values.agent?.length ? values.agent : values.all ? ["*"] : [];
-  const showsPending = writes || command === "status" || command === "check";
   const locationWarnings = hubLocationWarnings(hub, io.env);
-  if (writes && !json) for (const w of locationWarnings) io.stderr(`warning: ${w.message}`);
+  // clean changes things too, but is not in `writes`: openHub would create a missing skills folder, and clean must see
+  // that it is missing to refuse.
+  const changes = writes || (command === "clean" && !values["dry-run"]);
+  const showsPending = changes || command === "status" || command === "check";
+  if (changes && !json) for (const w of locationWarnings) io.stderr(`warning: ${w.message}`);
   if (showsPending && !(command === "import" && (values.continue || values.abort))) {
     const pending = await readPendingImport(hub);
     if (pending) io.stderr(`warning: a merge of "${pending.skill}" is still open in ${pending.mergeDir}; finish it with \`skillsym import --continue\` or drop it with \`--abort\`.`);
@@ -727,6 +739,10 @@ ${OPEN_HINT}`);
       else io.stdout(formatRemove(result, dryRun));
       return 0;
     }
+    case "clean": {
+      if (rest.length) throw new UsageError("clean takes no names; for one skill or library use `skillsym remove` or `skillsym lib`.");
+      return cleanLeftovers(hub, profiles, io, json, Boolean(values["dry-run"]), Boolean(values.yes));
+    }
     case "eject": {
       const skills = [...rest, ...(values.skill ?? [])];
       const selected = skills.length > 0 || agents.length > 0;
@@ -974,6 +990,156 @@ ${file}` : folder);
     default:
       throw new UsageError(`Unknown command "${command}".\n\n${USAGE}`);
   }
+}
+
+/**
+ * `clean`: list the leftovers, ask (once for skillsym's own, once for links other tools made), then clean.
+ * Both questions come before any change, so stopping at either leaves everything as it was.
+ */
+async function cleanLeftovers(hub: Hub, profiles: AgentProfile[], io: Io, json: boolean, dryRun: boolean, yes: boolean): Promise<ExitCode> {
+  const canAsk = Boolean(io.interactive && io.ask && !json);
+  if (!dryRun && !yes && !canAsk) throw new UsageError("clean asks before it changes anything: add -y, or preview it with --dry-run.");
+  const plan = await planClean(hub, { profiles });
+  const own = plan.items.filter((i) => i.kind !== "foreign-link");
+  const foreign = plan.items.filter((i) => i.kind === "foreign-link");
+  const listed = formatLeftovers(own, plan.unreachable);
+
+  if (!plan.items.length) {
+    if (json) io.stdout(JSON.stringify({ dryRun, ...plan, ...(dryRun ? {} : { results: [] }) }));
+    else io.stdout(["Nothing to clean.", listed].filter(Boolean).join("\n\n"));
+    return 0;
+  }
+  if (dryRun) {
+    if (json) io.stdout(JSON.stringify({ dryRun, ...plan }));
+    else io.stdout([listed, foreign.length ? formatForeign(foreign) : ""].filter(Boolean).join("\n\n"));
+    return 0;
+  }
+
+  const stamp = backupStamp();
+  const yesTo = async (question: string) => ["y", "yes"].includes((await io.ask!(question)).trim().toLowerCase());
+  if (!json && listed) io.stdout(listed);
+  if (own.length && !yes) {
+    const many = own.length === 1 ? "this one" : `these ${own.length}`;
+    const saved = path.join(hub.backupsDir, stamp, "clean");
+    if (!(await yesTo(`\n${prompt(`Clean ${many}? The current skill list is saved in ${whole(saved)} first.`)}`))) {
+      io.stdout("Cancelled; nothing changed.");
+      return 1;
+    }
+  }
+  let takeForeign = false;
+  if (foreign.length) {
+    if (!json) io.stdout(`${listed ? "\n" : ""}${formatForeign(foreign)}`);
+    if (!yes) {
+      const which = foreign.length === 1 ? "this link? Only the link goes" : `these ${foreign.length} links? Only the links go`;
+      takeForeign = await yesTo(prompt(`Delete ${which}; there are no files behind ${foreign.length === 1 ? "it" : "them"}.`));
+    }
+  }
+
+  const chosen = takeForeign ? plan.items : own;
+  const applied: { backup?: string; results: CleanResult[] } = chosen.length ? await applyClean(hub, chosen, { stamp, profiles }) : { results: [] };
+  const left = takeForeign ? [] : foreign.map((item) => ({ item, outcome: "left" as const }));
+  const results = [...applied.results, ...left];
+  if (json) io.stdout(JSON.stringify({ dryRun, ...plan, ...(applied.backup ? { backup: applied.backup } : {}), results }));
+  else io.stdout(`\n${formatCleaned(results, applied.backup, yes)}`);
+  if (results.some((r) => r.outcome === "failed")) return 2;
+  return results.some((r) => r.outcome === "skipped") ? 1 : 0;
+}
+
+/** A yes/no question within 80 columns, keeping "(Enter = no)" in one piece. */
+function prompt(question: string): string {
+  const text = wrap(question, "");
+  const keys = "[y/N] (Enter = no) ";
+  const last = text.slice(text.lastIndexOf("\n") + 1);
+  return `${text}${last.length + keys.length > 80 ? "\n" : " "}${keys}`;
+}
+
+/** Keeps a path with spaces in it on one line through `wrap`; no path can hold the stand-in. */
+const whole = (p: string) => p.replaceAll(" ", "\0");
+
+/** Break at spaces to fit 80 columns; a path longer than that stays whole. */
+function wrap(text: string, indent: string): string {
+  const lines: string[] = [];
+  let line = "";
+  for (const word of text.split(" ")) {
+    if (line && indent.length + line.length + 1 + word.length > 80) {
+      lines.push(line);
+      line = word;
+    } else line = line ? `${line} ${word}` : word;
+  }
+  return [...lines, line].join(`\n${indent}`).replaceAll("\0", " ");
+}
+
+const cleanName = (item: CleanItem) => (item.kind === "skill" ? item.name : item.kind === "library" ? path.basename(item.path) : item.path);
+const cleanKind = (kind: CleanItem["kind"]) => (kind === "foreign-link" ? "link" : kind).padEnd(7);
+
+function cleanReasons(item: Exclude<CleanItem, { kind: "foreign-link" }>): string[] {
+  if (item.kind === "skill") {
+    const used = item.agents.length ? `used by ${item.agents.join(", ")}` : "no agent uses it";
+    return [`its folder in the hub is gone; ${used}`, ...(item.remote ? [`to get it back instead: skillsym add ${item.remote}`] : [])];
+  }
+  const { keep, lose } = item;
+  const reasons = [`folder not found: ${whole(item.path)}`];
+  if (keep.length) reasons.push(`${keep.length === 1 ? "1 skill stays as a real copy" : `${keep.length} skills stay as real copies`}: ${keep.join(", ")}`);
+  if (lose.length) reasons.push(`${lose.length === 1 ? "1 skill has no copy" : `${lose.length} skills have no copy`} and will be removed: ${lose.join(", ")}`);
+  if (!keep.length && !lose.length) reasons.push("no skills are linked from it; it is only forgotten");
+  return reasons;
+}
+
+/** skillsym's own leftovers with their reasons, then what was left alone because it cannot be seen. */
+function formatLeftovers(items: CleanItem[], unreachable: CleanPlan["unreachable"]): string {
+  const groups: string[] = [];
+  const own = items.filter((i) => i.kind !== "foreign-link");
+  if (own.length) {
+    const column = Math.min(30, 13 + Math.max(...own.map((i) => cleanName(i).length)));
+    const indent = " ".repeat(column);
+    const lines = ["Leftovers found:"];
+    for (const item of own) {
+      const head = `  ${cleanKind(item.kind)}  ${cleanName(item)}`;
+      const reasons = cleanReasons(item).map((r) => wrap(r, indent));
+      if (head.length + 2 > column) lines.push(head, `${indent}${reasons[0]}`);
+      else lines.push(`${head.padEnd(column)}${reasons[0]}`);
+      lines.push(...reasons.slice(1).map((r) => `${indent}${r}`));
+    }
+    groups.push(lines.join("\n"));
+  }
+  if (unreachable.length) {
+    groups.push(["Not touched, the drive or share is not available:", ...unreachable.map((u) => `  ${cleanKind(u.kind)}  ${u.path}`)].join("\n"));
+  }
+  return groups.join("\n\n");
+}
+
+function formatForeign(links: Extract<CleanItem, { kind: "foreign-link" }>[]): string {
+  const one = links.length === 1;
+  return [
+    one ? "1 broken link was not made by skillsym:" : `${links.length} broken links were not made by skillsym:`,
+    ...links.map((l) => {
+      const line = `  ${l.path} -> ${l.target} (not there)`;
+      return line.length <= 80 ? line : `  ${l.path}\n    -> ${l.target} (not there)`;
+    }),
+    wrap(`${one ? "Another tool made it" : "Other tools made them"}, so skillsym cannot know whether you still want ${one ? "it" : "them"}.`, ""),
+  ].join("\n");
+}
+
+function formatCleaned(results: (CleanResult | { item: CleanItem; outcome: "left"; reason?: string })[], backup: string | undefined, yes: boolean): string {
+  const lines: string[] = [];
+  const headings = { cleaned: "Cleaned:", skipped: "Skipped; run `skillsym clean` again:", failed: "Failed:" } as const;
+  for (const [outcome, heading] of Object.entries(headings)) {
+    const these = results.filter((r) => r.outcome === outcome);
+    if (!these.length) continue;
+    lines.push(heading);
+    for (const r of these) {
+      lines.push(`  ${cleanKind(r.item.kind)}  ${cleanName(r.item)}`);
+      // Not wrapped: it can quote a path.
+      if (r.reason) lines.push(`    ${r.reason}`);
+    }
+  }
+  const left = results.filter((r) => r.outcome === "left").length;
+  if (left) {
+    const what = left === 1 ? "1 broken link" : `${left} broken links`;
+    lines.push(`Left ${what} in place.${yes ? ` Run \`skillsym clean\` in a terminal to delete ${left === 1 ? "it" : "them"}.` : ""}`);
+  }
+  if (backup) lines.push(wrap(`The skill list from before is saved in ${whole(backup)}`, ""));
+  return lines.join("\n");
 }
 
 /** `add <library>`: copy every skill in a folder of skills into the hub, then optionally assign them. */

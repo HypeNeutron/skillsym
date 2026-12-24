@@ -198,6 +198,26 @@ Examples:
   skillsym import 'gcp-*'
   skillsym import --continue`,
 
+  clean: `Usage: skillsym clean [options]
+
+Find what skills and libraries deleted outside skillsym left behind, say why each counts as a leftover, ask once, and
+clean. The skill list is saved under <hub>/backups first. Nothing on a drive or share that is not connected is touched.
+
+  ghost skill          Its folder in the hub is gone: it leaves the hub and every agent
+  ghost library        Its folder is gone: skills with a snapshot stay as real copies, the others are removed
+  foreign broken link  A link another tool made that points to nothing: only the link is deleted, after its own question
+
+If two or more skills are stored in the hub and all of them are gone, nothing is changed: the hub was more likely moved.
+Exit codes: 0 done or nothing to clean, 1 you said no or an item changed meanwhile, 2 an item failed or refused.
+
+Options:
+  -dr, --dry-run     Show what would be cleaned; change nothing
+  -y, --yes          Do not ask first; links other tools made are listed and left
+
+Examples:
+  skillsym clean --dry-run
+  skillsym clean`,
+
   remove: `Usage: skillsym remove <skill...> [options]     (or: skillsym rm)
 
 With -a: those agents lose the skill, and it stays in the hub. Without -a: every agent loses it and it leaves the

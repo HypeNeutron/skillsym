@@ -193,6 +193,8 @@ export function recordStateManifest(state: State, entry: StateManifest): void {
 export interface ApplySkillsJsonOptions {
   forceOverwrite?: boolean;
   dryRun?: boolean;
+  /** Decides which library sources count as there. */
+  check?: ReturnType<typeof folderChecker>;
 }
 
 /**
@@ -232,7 +234,7 @@ export async function applySkillsJsonDelivery(
     }
 
     const target = await readTargetSkillsJson(skillsJsonPath);
-    const desired = await computeSkillsJsonEntries(hub, manifest, agent.id);
+    const desired = await computeSkillsJsonEntries(hub, manifest, agent.id, options.check);
 
     if (desired.includedSkills.length === 0) {
       const removed = removeInheritsRef(target.rawObj, skillsJsonPath, generatedPath);
