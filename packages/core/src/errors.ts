@@ -26,7 +26,8 @@ export type ErrorCode =
   | "IMPORT_SOURCE_CHANGED"
   | "SKILLS_JSON_INVALID"
   | "REMOTE_INVALID"
-  | "REMOTE_FETCH_FAILED";
+  | "REMOTE_FETCH_FAILED"
+  | "HUB_LOOKS_EMPTY";
 
 /** Every failure core reports to callers. Callers map it to output and exit codes. */
 export class SkillsymError extends Error {

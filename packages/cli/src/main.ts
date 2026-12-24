@@ -38,7 +38,6 @@ import {
   planClean,
   applyClean,
   backupStamp,
-  CleanRefusedError,
   type CleanItem,
   type CleanPlan,
   type CleanResult,
@@ -204,7 +203,7 @@ Options:
   --link             With add: link to your library instead of copying (the library stays the source of truth)
   --upstream <skill> With add: watch a repo for an existing orchestrator skill without editing its files
   --mark-reviewed    With update: mark watched orchestrator upstream changes as reviewed
-  -y, --yes          Never ask questions: sync/import conflicts are reported and left alone; remove and eject proceed
+  -y, --yes          Never ask questions: sync/import conflicts are reported and left alone; remove, eject and clean proceed
   -g, --global       User-level skills (the default; accepted for familiarity with npx skills)
   -p, --project      Project-level skills: not available yet (see the Roadmap)
   --json             Machine-readable output
@@ -445,9 +444,12 @@ async function run(argv: string[], io: Io, json: boolean): Promise<ExitCode> {
   const profiles = await loadProfiles(hub, userHome(io.env));
   // --all fills in what was not named: "--all -a codex" is every skill, for Codex only.
   const agents = values.agent?.length ? values.agent : values.all ? ["*"] : [];
-  const showsPending = writes || command === "status" || command === "check";
   const locationWarnings = hubLocationWarnings(hub, io.env);
-  if (writes && !json) for (const w of locationWarnings) io.stderr(`warning: ${w.message}`);
+  // clean changes things too, but is not in `writes`: openHub would create a missing skills folder, and clean must see
+  // that it is missing to refuse.
+  const changes = writes || (command === "clean" && !values["dry-run"]);
+  const showsPending = changes || command === "status" || command === "check";
+  if (changes && !json) for (const w of locationWarnings) io.stderr(`warning: ${w.message}`);
   if (showsPending && !(command === "import" && (values.continue || values.abort))) {
     const pending = await readPendingImport(hub);
     if (pending) io.stderr(`warning: a merge of "${pending.skill}" is still open in ${pending.mergeDir}; finish it with \`skillsym import --continue\` or drop it with \`--abort\`.`);
@@ -2505,9 +2507,7 @@ function report(err: unknown, io: Io, json: boolean): ExitCode {
   const error =
     err instanceof SkillsymError
       ? { code: err.code, message: err.message, details: err.details }
-      : err instanceof CleanRefusedError
-        ? { code: err.code, message: err.message, details: err.details }
-        : err instanceof UsageError
+      : err instanceof UsageError
         ? { code: "USAGE", message: err.message, details: {} }
         : { code: "INTERNAL", message: (err as Error)?.message ?? String(err), details: {} };
   if (json) io.stdout(JSON.stringify({ error }));

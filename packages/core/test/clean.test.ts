@@ -7,7 +7,6 @@ import {
   applyClean,
   assignSkills,
   builtinAgents,
-  CleanRefusedError,
   generatedManifestPath,
   openHub,
   planClean,
@@ -222,6 +221,39 @@ describe("what clean removes", () => {
   });
 });
 
+describe("a ghost whose hub entry is a dangling link", () => {
+  /** A stored skill kept elsewhere through a link, and then deleted there. */
+  async function dangling() {
+    await stored("ghost");
+    await stored("alive", []);
+    const dest = path.join(hub.skillsDir, "ghost");
+    const elsewhere = path.join(root, "elsewhere", "ghost");
+    await fs.mkdir(path.dirname(elsewhere), { recursive: true });
+    await fs.rename(dest, elsewhere);
+    await createDirLink(elsewhere, dest);
+    await removeDir(elsewhere);
+    return { dest, elsewhere };
+  }
+
+  it("leaves no link behind, and the backup lists it", async () => {
+    const { dest, elsewhere } = await dangling();
+    const result = await apply((await plan()).items);
+    expect(outcomes(result)).toEqual(["cleaned"]);
+    await gone(dest);
+    const links = JSON.parse(await fs.readFile(path.join(result.backup!, "links.json"), "utf8"));
+    expect(links).toContainEqual({ path: dest, target: elsewhere });
+  });
+
+  it("never touches a real folder that took its place", async () => {
+    const { dest } = await dangling();
+    const items = (await plan()).items;
+    await fs.unlink(dest).catch(() => fs.rmdir(dest));
+    await makeSkill(hub.skillsDir, "ghost");
+    expect(outcomes(await apply(items))).toEqual(["skipped"]);
+    expect(await fs.readdir(dest)).toContain("SKILL.md");
+  });
+});
+
 describe("what clean must not do", () => {
   it("refuses when two or more stored skills are all ghosts", async () => {
     await stored("one");
@@ -230,15 +262,15 @@ describe("what clean must not do", () => {
     await loseFolder("one");
     await loseFolder("two");
     const state = await tree();
-    await expect(plan()).rejects.toThrow(CleanRefusedError);
-    await expect(apply([...before.items, { kind: "skill", name: "one", agents: ["claude"] }])).rejects.toThrow(CleanRefusedError);
+    await expect(plan()).rejects.toMatchObject({ code: "HUB_LOOKS_EMPTY" });
+    await expect(apply([...before.items, { kind: "skill", name: "one", agents: ["claude"] }])).rejects.toMatchObject({ code: "HUB_LOOKS_EMPTY" });
     expect(await tree()).toEqual(state);
   });
 
   it("refuses when the hub's skills folder is not there and a stored skill is a ghost", async () => {
     await stored("one");
     await removeDir(hub.skillsDir);
-    await expect(plan()).rejects.toThrow(CleanRefusedError);
+    await expect(plan()).rejects.toMatchObject({ code: "HUB_LOOKS_EMPTY" });
   });
 
   it("cleans a single ghost skill, and library skills do not count", async () => {
@@ -346,6 +378,19 @@ describe("order and recovery", () => {
       { path: agentLink("ghost"), target: path.join(hub.skillsDir, "ghost") },
       { path: link, target: path.join(root, "nowhere", "theirs") },
     ]);
+  });
+
+  it("lists the links of a library with a kept and a lost skill", async () => {
+    const lib = await library("my-skills", ["kept", "lost"], ["lost"]);
+    await removeDir(lib);
+    const { backup } = await apply((await plan()).items);
+    const links = JSON.parse(await fs.readFile(path.join(backup!, "links.json"), "utf8"));
+    expect(links).toEqual(
+      ["kept", "lost"].flatMap((name) => [
+        { path: agentLink(name), target: path.join(hub.skillsDir, name) },
+        { path: path.join(hub.skillsDir, name), target: path.join(lib, name) },
+      ]),
+    );
   });
 
   it("skips a ghost that came back, and writes no backup for nothing", async () => {

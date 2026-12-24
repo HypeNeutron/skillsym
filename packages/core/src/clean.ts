@@ -2,7 +2,8 @@ import { constants as fsConstants, promises as fs } from "node:fs";
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { agentDelivery, builtinAgents, type AgentProfile } from "./agents.js";
-import { isDirectory, isMissing, pathExists, writeFileAtomic } from "./fsutil.js";
+import { SkillsymError } from "./errors.js";
+import { isDirectory, isMissing, pathExists } from "./fsutil.js";
 import { hashSkillDir } from "./hash.js";
 import type { Hub } from "./hub.js";
 import { forgetLibraryLocked, replaceHubLink, skillsOf } from "./libraries.js";
@@ -11,16 +12,7 @@ import { withLock, type LockOptions } from "./lock.js";
 import { readManifest, writeManifest, type Manifest, type ManifestSkill } from "./manifest.js";
 import { folderChecker, type ReachOptions } from "./reach.js";
 import { removeSkillsLocked } from "./remove.js";
-import {
-  applySkillsJsonDelivery,
-  computeSkillsJsonEntries,
-  findStateManifest,
-  generatedManifestPath,
-  hashText,
-  readTargetSkillsJson,
-  serializeSkillsJson,
-  upsertInheritsRef,
-} from "./skills-json.js";
+import { applySkillsJsonDelivery, findStateManifest } from "./skills-json.js";
 import { hasLibrarySnapshot, librarySnapshotDir, removeLibrarySnapshot } from "./snapshots.js";
 import { readState, writeState, type State } from "./state.js";
 import { agentFolders, storedState } from "./status.js";
@@ -51,17 +43,6 @@ export interface ApplyCleanOptions extends CleanOptions {
   /** Names the backup folder; the one the person was shown. */
   stamp: string;
   lock?: LockOptions;
-}
-
-export class CleanRefusedError extends Error {
-  readonly code = "HUB_LOOKS_EMPTY";
-  constructor(
-    message: string,
-    readonly details: Record<string, unknown>,
-  ) {
-    super(message);
-    this.name = "CleanRefusedError";
-  }
 }
 
 const skillItem = (name: string, entry: ManifestSkill): CleanItem => ({
@@ -97,7 +78,8 @@ async function refuseIfHubLooksEmpty(hub: Hub, ghosts: number, stored: number, c
   const all = stored >= 2 && ghosts === stored;
   if (!all && (await check(hub.skillsDir)) === "present") return;
   const what = all ? `all ${stored} skills stored in the hub have lost their folders` : `the hub's skills folder is not there`;
-  throw new CleanRefusedError(
+  throw new SkillsymError(
+    "HUB_LOOKS_EMPTY",
     `Nothing changed: ${what} (${hub.skillsDir}). The hub was more likely moved or emptied than every skill deleted. ` +
       "Restore the folder, or remove the skills one by one with `skillsym remove <skill>`.",
     { skillsDir: hub.skillsDir, ghosts, stored },
@@ -273,6 +255,9 @@ async function cleanItem(hub: Hub, item: CleanItem, profiles: AgentProfile[], re
     const entry = manifest.skills[item.name];
     if (!entry || entry.mode === "source-link" || (await storedState(hub, item.name, entry, folderChecker(reach))) !== "gone") return CHANGED;
     await remove(item.name);
+    // The hub entry can itself be a link to a folder that was deleted; a real folder is never touched.
+    const dest = path.join(hub.skillsDir, item.name);
+    if ((await readLinkTarget(dest)) !== null && (await look(dest)) === "gone") await removeDirLink(dest);
     return undefined;
   }
 
@@ -349,32 +334,10 @@ async function deliver(
       if (entry.mode !== "source-link" || !entry.source || !entry.agents.includes(agent.id) || !owned?.skills.includes(name)) continue;
       if ((await check(entry.source)) === "unreachable") away.add(entry.source);
     }
-    if (!away.size) {
-      const applied = await applySkillsJsonDelivery(hub, agent, manifest, state, { forceOverwrite: true });
-      if (!applied.ok) throw new Error(applied.reason);
-      continue;
-    }
-
-    const desired = await computeSkillsJsonEntries(hub, manifest, agent.id, async (p) => (away.has(p) ? "present" : check(p)));
-    const generatedPath = generatedManifestPath(hub, agent.id);
-    const text = serializeSkillsJson(desired.entries);
-    const target = await readTargetSkillsJson(agent.skillsJsonPath);
-    const upserted = upsertInheritsRef(target.rawObj, agent.skillsJsonPath, generatedPath);
-    await writeFileAtomic(generatedPath, text);
-    if (!target.exists || upserted.changed) {
-      await fs.mkdir(path.dirname(agent.skillsJsonPath), { recursive: true });
-      await writeFileAtomic(agent.skillsJsonPath, JSON.stringify(upserted.obj, null, 2) + "\n");
-    }
-    state.manifests = [
-      ...(state.manifests ?? []).filter((m) => m.agent !== agent.id),
-      {
-        agent: agent.id,
-        skillsJsonPath: agent.skillsJsonPath,
-        generatedPath,
-        generatedHash: hashText(text),
-        skills: desired.includedSkills,
-        updatedAt: new Date().toISOString(),
-      },
-    ];
+    const applied = await applySkillsJsonDelivery(hub, agent, manifest, state, {
+      forceOverwrite: true,
+      check: async (p) => (away.has(p) ? "present" : check(p)),
+    });
+    if (!applied.ok) throw new Error(applied.reason);
   }
 }

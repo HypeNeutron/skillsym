@@ -189,6 +189,15 @@ describe("clean refuses when every stored skill is a ghost", () => {
 });
 
 describe("clean", () => {
+  it("warns about an open merge, and a refused run does not create the skills folder", async () => {
+    await main(["add", await makeSkill(path.join(root, "src"), "one")], io());
+    await removeDir(path.join(home, "skills"));
+    await fs.writeFile(path.join(home, "import-pending.json"), JSON.stringify({ skill: "one", mergeDir: "somewhere" }));
+    expect(await main(["clean", "-y"], io())).toBe(2);
+    expect(text()).toContain('a merge of "one" is still open');
+    await expect(fs.stat(path.join(home, "skills"))).rejects.toThrow();
+  });
+
   it("lists with reasons, asks both questions, cleans, and then has nothing to do", async () => {
     const lib = await leftovers();
     await foreign();
