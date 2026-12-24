@@ -3,12 +3,13 @@ import path from "node:path";
 import { agentDelivery, builtinAgents, resolveAgents, type AgentProfile, type DeliveryMode } from "./agents.js";
 import { copyToBackup, moveAside } from "./backup.js";
 import { readConfig } from "./config.js";
-import { isDirectory, isFile } from "./fsutil.js";
+import { isFile } from "./fsutil.js";
 import { hashSkillDir } from "./hash.js";
 import type { Hub } from "./hub.js";
 import { createDirLink, readLinkTarget, removeDirLink } from "./links.js";
 import { withLock, type LockOptions } from "./lock.js";
 import { readManifest, writeManifest, type Manifest } from "./manifest.js";
+import { folderChecker } from "./reach.js";
 import { applySkillsJsonDelivery, generatedManifestPath } from "./skills-json.js";
 import { expandSkillNames, listUnregisteredSkills, registerHubSkillLocked, type UnregisteredSkill } from "./skills.js";
 import { readState, samePath, writeState, type State } from "./state.js";
@@ -62,12 +63,16 @@ export interface SyncConflict {
   message: string;
   /** Delivery mode for this conflict (omitted or "link" for directory links). */
   delivery?: DeliveryMode;
+  /** For "hub-skill-missing": the library that still has the skill, so only the hub's link to it is broken. */
+  library?: string;
 }
 
 export interface SyncPlan {
   actions: SyncAction[];
   /** Decisions sync will not make on its own; nothing at these paths is changed. */
   conflicts: SyncConflict[];
+  /** Skills on a drive or share that is not there: not known to be deleted, so nothing is done or asked. */
+  unreachable: { skill: string; agents: string[]; path: string }[];
   /** New hub skills sync registers (or, in a plan, would register) and assigns to these agents. */
   registrations: { skill: string; agents: string[] }[];
   /** Hub folders left unregistered: no agents were given for them, or their SKILL.md name differs from the folder. */
@@ -134,10 +139,12 @@ export async function planSync(hub: Hub, options: SyncOptions = {}): Promise<Syn
   });
   const state = await readState(hub.statePath);
   const manifest = await readManifest(hub.manifestPath);
-  const plan: SyncPlan = { actions: [], conflicts: [], ...(await planRegistrations(hub, options, profiles)) };
-  const linkEntries = entries.filter((e) => e.delivery !== "skills-json");
-  const jsonEntries = entries.filter((e) => e.delivery === "skills-json");
-  for (const e of linkEntries) await planEntry(hub, state, e, plan);
+  const unreachable = entries.filter((e) => e.unreachable).map(({ skill, agents, path }) => ({ skill, agents, path }));
+  const plan: SyncPlan = { actions: [], conflicts: [], unreachable, ...(await planRegistrations(hub, options, profiles)) };
+  const linkEntries = entries.filter((e) => e.delivery !== "skills-json" && !e.unreachable);
+  const jsonEntries = entries.filter((e) => e.delivery === "skills-json" && !e.unreachable);
+  const check = folderChecker();
+  for (const e of linkEntries) await planEntry(hub, state, e, plan, check);
   planSkillsJsonEntries(profiles, manifest, jsonEntries, plan);
   return plan;
 }
@@ -170,10 +177,21 @@ export async function sync(hub: Hub, options: SyncOptions = {}): Promise<SyncRes
   );
 }
 
-async function planEntry(hub: Hub, state: State, e: StatusEntry, plan: SyncPlan): Promise<void> {
+async function planEntry(hub: Hub, state: State, e: StatusEntry, plan: SyncPlan, check: ReturnType<typeof folderChecker>): Promise<void> {
   const base = { skill: e.skill, agents: e.agents, path: e.path };
   const target = path.join(hub.skillsDir, e.skill);
   const conflict = (type: SyncConflictType, message: string) => plan.conflicts.push({ type, ...base, message });
+
+  if (e.status === "missing" || e.status === "dangling") {
+    const stored = await check(target);
+    if (stored === "unreachable") return void plan.unreachable.push(base);
+    if (stored === "gone" && e.library) {
+      const what = e.hubLinkMissing ? "missing; run" : "broken; move it away, then run";
+      const message = `the hub's link to the library is ${what} \`skillsym add "${e.library}" --link\``;
+      return void plan.conflicts.push({ type: "hub-skill-missing", ...base, message, library: e.library });
+    }
+    if (stored === "gone") return void conflict("hub-skill-missing", `the hub has no folder for "${e.skill}"`);
+  }
 
   switch (e.status) {
     case "covered":
@@ -189,11 +207,9 @@ async function planEntry(hub: Hub, state: State, e: StatusEntry, plan: SyncPlan)
       if (!e.owned) plan.actions.push({ type: "record", ...base });
       return;
     case "missing":
-      if (!(await isDirectory(target))) return void conflict("hub-skill-missing", `the hub has no folder for "${e.skill}"`);
       if (e.owned) return void conflict("missing-owned", "skillsym's link was removed; restore it or drop the assignment");
       return void plan.actions.push({ type: "link", ...base });
     case "dangling":
-      if (!(await isDirectory(target))) return void conflict("hub-skill-missing", `the hub has no folder for "${e.skill}"`);
       return void plan.actions.push({ type: "relink", ...base });
     case "replaced":
       if (e.sameContent) return void plan.actions.push({ type: "replace-identical", ...base });

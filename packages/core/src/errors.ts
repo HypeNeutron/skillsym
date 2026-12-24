@@ -27,7 +27,8 @@ export type ErrorCode =
   | "SKILLS_JSON_INVALID"
   | "REMOTE_INVALID"
   | "REMOTE_FETCH_FAILED"
-  | "HUB_LOOKS_EMPTY";
+  | "HUB_LOOKS_EMPTY"
+  | "FOLDER_NOT_AVAILABLE";
 
 /** Every failure core reports to callers. Callers map it to output and exit codes. */
 export class SkillsymError extends Error {

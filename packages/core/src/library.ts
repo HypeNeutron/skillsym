@@ -3,16 +3,17 @@ import path from "node:path";
 import { builtinAgents, type AgentProfile } from "./agents.js";
 import { backupStamp, moveToBackup } from "./backup.js";
 import { SkillsymError } from "./errors.js";
-import { isDirectory, isFile, pathExists } from "./fsutil.js";
+import { isFile, pathExists } from "./fsutil.js";
 import type { Hub } from "./hub.js";
 import { hashSkillDir } from "./hash.js";
 import { createDirLink, readLinkTarget, removeDirLink } from "./links.js";
 import { withLock, type LockOptions } from "./lock.js";
 import { readManifest, writeManifest, type Manifest } from "./manifest.js";
+import { folderChecker, folderIsThere } from "./reach.js";
 import { discoverSkillOrigin, type GitRunner } from "./remote.js";
 import { copyIntoHub, expandSkillNames, isValidSkillName, type SkillInfo } from "./skills.js";
 import { refreshSkillsJsonManifests } from "./skills-json.js";
-import { refreshLibrarySnapshots } from "./snapshots.js";
+import { hasLibrarySnapshot, librarySnapshotDir, refreshLibrarySnapshots } from "./snapshots.js";
 import { samePath } from "./state.js";
 
 /** Folders never searched for skills inside a library. */
@@ -112,7 +113,7 @@ export interface LibraryAddResult extends LibraryPlan {
 export async function planLibraryAdd(hub: Hub, libraryPath: string, options: LibraryOptions = {}): Promise<LibraryPlan> {
   const link = Boolean(options.link);
   const library = path.resolve(libraryPath);
-  if (!(await isDirectory(library))) {
+  if (!(await folderIsThere(library))) {
     throw new SkillsymError("SKILL_NOT_FOUND_AT_PATH", `Not a folder: ${library}`, { path: library });
   }
   const discovered = await findLibrarySkills(library);
@@ -126,6 +127,7 @@ export async function planLibraryAdd(hub: Hub, libraryPath: string, options: Lib
   const skills = filterLibrarySkills(discovered, options.skills, library);
   const manifest = await readManifest(hub.manifestPath);
   const items: LibraryItem[] = [];
+  const check = folderChecker();
   for (const s of skills) {
     const twins = skills.filter((o) => o.name.toLowerCase() === s.name.toLowerCase());
     let reason: string | undefined;
@@ -134,14 +136,21 @@ export async function planLibraryAdd(hub: Hub, libraryPath: string, options: Lib
       reason = `the library has ${twins.length} skills named "${s.name}" (${twins.map((t) => path.relative(library, t.path)).join(", ")}); rename all but one`;
     } else if (manifest.skills[s.name] || (await pathExists(path.join(hub.skillsDir, s.name)))) {
       const entry = manifest.skills[s.name];
+      const known = link && entry?.mode === "source-link" && entry.source ? await check(entry.source) : undefined;
       if (link && entry?.mode === "source-link" && entry.source && samePath(entry.source, s.path)) {
         const linked = await pathExists(path.join(hub.skillsDir, s.name));
         items.push({ name: s.name, path: s.path, type: linked ? "unchanged" : "relink" });
         continue;
-      } else if (link && entry?.mode === "source-link" && entry.source && !(await isDirectory(entry.source))) {
-        items.push({ name: s.name, path: s.path, type: "repoint", reason: `was linked from ${entry.source}, which no longer exists` });
+      } else if (known === "gone") {
+        items.push({ name: s.name, path: s.path, type: "repoint", reason: `was linked from ${entry!.source}, which no longer exists` });
         continue;
-      } else if (link && entry && entry.mode !== "source-link" && (await isDirectory(path.join(hub.skillsDir, s.name)))) {
+      } else if (known === "unreachable" && (await matchesSnapshot(hub, s))) {
+        // The same skill, so the library moved, or its drive came back under another letter.
+        items.push({ name: s.name, path: s.path, type: "repoint", reason: `was linked from ${entry!.source}, which is not available` });
+        continue;
+      } else if (known === "unreachable") {
+        reason = `already linked from ${entry!.source}, whose drive or share is not connected, and this one differs; reconnect it, or run \`skillsym remove ${s.name}\` first to use this one`;
+      } else if (link && entry && entry.mode !== "source-link" && (await check(path.join(hub.skillsDir, s.name))) === "present") {
         if ((await hashSkillDir(s.path)) === (await hashSkillDir(path.join(hub.skillsDir, s.name)))) {
           items.push({ name: s.name, path: s.path, type: "adopt" });
           continue;
@@ -156,6 +165,11 @@ export async function planLibraryAdd(hub: Hub, libraryPath: string, options: Lib
     items.push({ name: s.name, path: s.path, type: reason ? "skip" : "add", ...(reason ? { reason } : {}) });
   }
   return { library, link, items };
+}
+
+/** Whether a library's skill has the same content as the hub's snapshot of the skill with that name. */
+async function matchesSnapshot(hub: Hub, skill: LibrarySkill): Promise<boolean> {
+  return (await hasLibrarySnapshot(hub, skill.name)) && (await hashSkillDir(skill.path)) === (await hashSkillDir(librarySnapshotDir(hub, skill.name)));
 }
 
 /**
@@ -189,8 +203,9 @@ export async function addLibrary(hub: Hub, libraryPath: string, options: Library
         // Re-pointing leaves the old place empty-handed: a library that is gone with no skills in it is over.
         const inUse = Object.values(manifest.skills).flatMap((e) => (e.mode === "source-link" && e.source ? [e.source] : []));
         const kept: string[] = [];
+        const check = folderChecker();
         for (const known of manifest.libraries ?? []) {
-          if (inUse.some((s) => isInside(known, s)) || (await isDirectory(known))) kept.push(known);
+          if (inUse.some((s) => isInside(known, s)) || (await check(known)) !== "gone") kept.push(known);
         }
         manifest.libraries = kept;
         await writeManifest(hub.manifestPath, manifest);

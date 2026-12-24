@@ -2,12 +2,13 @@ import path from "node:path";
 import { agentDelivery, builtinAgents, groupBySkillsDir, resolveAgents, type AgentProfile } from "./agents.js";
 import { backupStamp, moveToBackup } from "./backup.js";
 import { SkillsymError } from "./errors.js";
-import { isDirectory, pathExists } from "./fsutil.js";
+import { pathExists } from "./fsutil.js";
 import type { Hub } from "./hub.js";
 import { forgetLibrarySkill } from "./library.js";
 import { readLinkTarget, removeDirLink } from "./links.js";
 import { withLock, type LockOptions } from "./lock.js";
 import { readManifest, writeManifest, type Manifest } from "./manifest.js";
+import { folderChecker } from "./reach.js";
 import { expandSkillNames } from "./skills.js";
 import { findStateManifest, generatedManifestPath, hasInheritsRef, readGeneratedFile, readTargetSkillsJson, refreshSkillsJsonManifests } from "./skills-json.js";
 import { removeLibrarySnapshot } from "./snapshots.js";
@@ -174,7 +175,7 @@ async function removeOne(
       if (entry.mode === "source-link") {
         // The hub entry is only a link into the user's library: remove the link, never the library.
         if ((await readLinkTarget(target)) !== null) await removeDirLink(target);
-      } else if (await isDirectory(target)) removed.backup = await moveToBackup(hub, target, "removed", name, stamp);
+      } else if ((await folderChecker()(target)) !== "gone") removed.backup = await moveToBackup(hub, target, "removed", name, stamp);
       forgetLibrarySkill(manifest, name);
       delete manifest.skills[name];
       if (!keepSnapshot) await removeLibrarySnapshot(hub, name);

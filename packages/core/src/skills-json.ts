@@ -19,7 +19,7 @@ export interface DesiredSkillsJson {
   entries: SkillsJsonEntry[];
   /** Skill names included in `entries` (excluding `--link` skills whose source folder is missing). */
   includedSkills: string[];
-  /** `--link` skills assigned to this agent whose library source folder is missing. */
+  /** `--link` skills assigned to this agent whose library source folder is missing, and so left out. */
   missingSourceSkills: string[];
 }
 
@@ -56,12 +56,15 @@ export function hashText(text: string): string {
  * Group an agent's assigned skills by their real parent folder with `include_only`:
  * - Standard hub skills share one entry pointing to `<hub>/skills`.
  * - `--link` skills group by their real library parent folder so Antigravity never walks a hub junction.
+ *
+ * A `--link` skill in `delivered` whose library is only unreachable stays in.
  */
 export async function computeSkillsJsonEntries(
   hub: Hub,
   manifest: Manifest,
   agentId: string,
   check = folderChecker(),
+  delivered: string[] = [],
 ): Promise<DesiredSkillsJson> {
   const byDir = new Map<string, { path: string; include: Set<string> }>();
   const includedSkills: string[] = [];
@@ -82,7 +85,8 @@ export async function computeSkillsJsonEntries(
     const entry = manifest.skills[name]!;
     if (!entry.agents.includes(agentId)) continue;
     if (entry.mode === "source-link") {
-      if (!entry.source || (await check(entry.source)) !== "present") {
+      const source = entry.source ? await check(entry.source) : "gone";
+      if (!entry.source || source === "gone" || (source === "unreachable" && !delivered.includes(name))) {
         missingSourceSkills.push(name);
         continue;
       }
@@ -234,7 +238,7 @@ export async function applySkillsJsonDelivery(
     }
 
     const target = await readTargetSkillsJson(skillsJsonPath);
-    const desired = await computeSkillsJsonEntries(hub, manifest, agent.id, options.check);
+    const desired = await computeSkillsJsonEntries(hub, manifest, agent.id, options.check, owned?.skills);
 
     if (desired.includedSkills.length === 0) {
       const removed = removeInheritsRef(target.rawObj, skillsJsonPath, generatedPath);

@@ -9,6 +9,7 @@ import { isInGit, isInside } from "./library.js";
 import { createDirLink, readLinkTarget, removeDirLink } from "./links.js";
 import { withLock, type LockOptions } from "./lock.js";
 import { readManifest, writeManifest, type Manifest } from "./manifest.js";
+import { folderChecker } from "./reach.js";
 import { removeSkills, type RemoveResult } from "./remove.js";
 import { refreshSkillsJsonManifests } from "./skills-json.js";
 import { hasLibrarySnapshot, librarySnapshotDir, removeLibrarySnapshot } from "./snapshots.js";
@@ -19,6 +20,8 @@ export interface LibraryInfo {
   name: string;
   path: string;
   found: boolean;
+  /** Not found, but its drive or share is not there: not known to be deleted. */
+  unreachable?: true;
   /** Hub skills linked from it. */
   skills: string[];
   git: boolean;
@@ -36,9 +39,18 @@ export function skillsOf(manifest: Manifest, library: string): string[] {
 export async function listLibraries(hub: Hub): Promise<LibraryInfo[]> {
   const manifest = await readManifest(hub.manifestPath);
   const result: LibraryInfo[] = [];
+  const check = folderChecker();
   for (const library of manifest.libraries ?? []) {
-    const found = await isDirectory(library);
-    result.push({ name: path.basename(library), path: library, found, skills: skillsOf(manifest, library), git: found && (await isInGit(library)) });
+    const reach = await check(library);
+    const found = reach === "present";
+    result.push({
+      name: path.basename(library),
+      path: library,
+      found,
+      ...(reach === "unreachable" ? { unreachable: true as const } : {}),
+      skills: skillsOf(manifest, library),
+      git: found && (await isInGit(library)),
+    });
   }
   return result;
 }

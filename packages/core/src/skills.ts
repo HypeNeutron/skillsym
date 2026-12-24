@@ -4,11 +4,13 @@ import path from "node:path";
 import type { AgentProfile } from "./agents.js";
 import { moveToBackup } from "./backup.js";
 import { SkillsymError } from "./errors.js";
-import { isDirectory, isFile, pathExists, renameWithRetry } from "./fsutil.js";
+import { isFile, pathExists, renameWithRetry } from "./fsutil.js";
 import { hashSkillDir } from "./hash.js";
 import type { Hub } from "./hub.js";
+import { readLinkTarget } from "./links.js";
 import { withLock, type LockOptions } from "./lock.js";
 import { readManifest, writeManifest, type Manifest, type RemoteSkillInfo, type SkillMode, type SkillScope } from "./manifest.js";
+import { folderChecker, folderIsThere } from "./reach.js";
 import { discoverSkillOrigin, discoverSkillUpstreams, type GitRunner } from "./remote.js";
 
 export interface SkillInfo {
@@ -26,6 +28,8 @@ export interface SkillInfo {
   upstreams?: RemoteSkillInfo[];
   /** True when the skill is registered but its folder is gone (deleted outside skillsym). */
   missing?: boolean;
+  /** True when its folder is on a drive or share that is not there: not known to be deleted. */
+  unreachable?: boolean;
 }
 
 export interface AddSkillOptions {
@@ -67,7 +71,7 @@ export function expandSkillNames(requested: string[], names: string[]): string[]
  */
 export async function addSkill(hub: Hub, sourcePath: string, options: AddSkillOptions = {}): Promise<SkillInfo> {
   const source = path.resolve(sourcePath);
-  if (!(await isDirectory(source))) {
+  if (!(await folderIsThere(source))) {
     throw new SkillsymError("SKILL_NOT_FOUND_AT_PATH", `Not a folder: ${source}`, { path: source });
   }
   if (!(await isFile(path.join(source, "SKILL.md")))) {
@@ -127,7 +131,12 @@ export async function listUnregisteredSkills(hub: Hub, manifest: Manifest): Prom
   for (const name of names) {
     if (name.startsWith(".") || name.startsWith("tmp") || !isValidSkillName(name) || manifest.skills[name]) continue;
     const dir = path.join(hub.skillsDir, name);
-    if (!(await isDirectory(dir)) || !(await isFile(path.join(dir, "SKILL.md")))) continue;
+    // A link into a share that is offline cannot be read: no reason to fail, and nothing to register yet.
+    const isSkill = await isFile(path.join(dir, "SKILL.md")).catch(async (err) => {
+      if ((await readLinkTarget(dir)) !== null) return false;
+      throw err;
+    });
+    if (!isSkill) continue;
     const declared = await skillMdName(dir).catch(() => undefined);
     found.push({ name, path: dir, ...(declared && declared !== name ? { reason: "name-mismatch" as const } : {}) });
   }
@@ -274,22 +283,24 @@ export async function replaceHubSkillFromSource(
 
 export async function listSkills(hub: Hub): Promise<SkillInfo[]> {
   const manifest = await readManifest(hub.manifestPath);
-  const names = Object.keys(manifest.skills).sort();
-  return Promise.all(
-    names.map(async (name) => {
-      const entry = manifest.skills[name]!;
-      const missing = !(await isDirectory(path.join(hub.skillsDir, name)));
-      return {
-        name,
-        path: path.join(hub.skillsDir, name),
-        agents: [...entry.agents],
-        mode: entry.mode,
-        scope: entry.scope,
-        ...(entry.source ? { source: entry.source } : {}),
-        ...(entry.remote ? { remote: { ...entry.remote } } : {}),
-        ...(entry.upstreams?.length ? { upstreams: entry.upstreams.map((u) => ({ ...u })) } : {}),
-        ...(missing ? { missing: true } : {}),
-      };
-    }),
-  );
+  const check = folderChecker();
+  const skills: SkillInfo[] = [];
+  // One after the other: the checker then waits for a dead share once, not once per skill.
+  for (const name of Object.keys(manifest.skills).sort()) {
+    const entry = manifest.skills[name]!;
+    const folder = await check(path.join(hub.skillsDir, name));
+    skills.push({
+      name,
+      path: path.join(hub.skillsDir, name),
+      agents: [...entry.agents],
+      mode: entry.mode,
+      scope: entry.scope,
+      ...(entry.source ? { source: entry.source } : {}),
+      ...(entry.remote ? { remote: { ...entry.remote } } : {}),
+      ...(entry.upstreams?.length ? { upstreams: entry.upstreams.map((u) => ({ ...u })) } : {}),
+      ...(folder === "gone" ? { missing: true } : {}),
+      ...(folder === "unreachable" ? { unreachable: true } : {}),
+    });
+  }
+  return skills;
 }

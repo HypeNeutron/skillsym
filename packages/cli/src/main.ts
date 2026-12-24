@@ -45,6 +45,7 @@ import {
   initSkill,
   hubLocationWarnings,
   cloudSyncProvider,
+  folderIsThere,
   isDirectory,
   isFile,
   planLibraryAdd,
@@ -112,6 +113,7 @@ import {
   type SyncActionResult,
   type SyncConflict,
   type SyncOptions,
+  type SyncPlan,
 } from "@skillsym/core";
 
 /** 0 = success / no drift, 1 = drift or unresolved conflict, 2 = usage error or failure. */
@@ -481,7 +483,7 @@ async function run(argv: string[], io: Io, json: boolean): Promise<ExitCode> {
       }
       const target = path.resolve(cwd, rawTarget);
       // A folder without its own SKILL.md is a library: add every skill found in it.
-      if ((await isDirectory(target)) && (values.link || !(await isFile(path.join(target, "SKILL.md"))))) {
+      if ((await folderIsThere(target)) && (values.link || !(await isFile(path.join(target, "SKILL.md"))))) {
         return addFromLibrary(hub, target, values.skill ?? [], agents, profiles, io, json, Boolean(values["dry-run"]), Boolean(values.link));
       }
       if (values["dry-run"]) throw new UsageError("--dry-run with add is for repositories or libraries; adding one local skill changes only the hub");
@@ -539,6 +541,7 @@ ${OPEN_HINT}`);
         ...report,
         entries: chosen.entries.filter((e) => !only.length || only.includes(e.status)),
         ghosts: chosen.ghosts.filter(() => !only.length || only.includes("dangling")),
+        unreachable: chosen.unreachable.filter(() => !only.length || only.includes("dangling")),
         unmanaged: chosen.unmanaged.filter(() => !only.length || only.includes("unmanaged")),
         // Hub folders belong to no agent: a skill or agent filter narrows them away, --only keeps them when asked.
         unregistered: report.unregistered.filter((u) => !values.agent?.length && (!only.length || only.includes("unregistered"))).filter(
@@ -553,9 +556,8 @@ ${OPEN_HINT}`);
         if (watchStatus) io.stdout(formatWatchLine(watchStatus));
         io.stdout(formatStatus(view, Boolean(values.all) || only.length > 0, filtered || only.length > 0, hub.skillsDir, report.ghosts));
         // It just said "assign <skill>": show which.
-        // Listing looks through the hub's links, which fails for a share that is offline: the list is only a help.
         if (!report.entries.length && !filtered && !only.length) {
-          const inHub = await listSkills(hub).catch(() => []);
+          const inHub = await listSkills(hub);
           if (inHub.length) io.stdout(skillChoices(inHub));
         }
         if (command === "status") io.stdout(`
@@ -578,7 +580,7 @@ ${OPEN_HINT}`);
       if (values["dry-run"]) {
         const plan = await planSync(hub, choice);
         if (json) io.stdout(JSON.stringify({ dryRun: true, ...plan }));
-        else io.stdout(formatSync(plan.actions, plan.conflicts, true, plan.registrations, plan.unregistered));
+        else io.stdout(formatSync(plan.actions, plan.conflicts, true, plan.registrations, plan.unregistered, plan.unreachable));
         return plan.conflicts.length || plan.unregistered.length ? 1 : 0;
       }
       // Only the person answers for a new skill; without a saved setting and a way to ask, it is just reported.
@@ -593,8 +595,8 @@ ${OPEN_HINT}`);
       if (!json && result.snapshotFailed.length) io.stderr(`warning: could not update the library snapshot of ${result.snapshotFailed.join(", ")}.`);
       if (json) io.stdout(JSON.stringify({ dryRun: false, ...result }));
       // About to ask about conflicts with nothing else to report: "Already in sync" would be untrue.
-      else if (result.results.length || result.registrations.length || result.unregistered.length || !result.conflicts.length || !canAsk) {
-        io.stdout(formatSync(result.results, canAsk ? [] : result.conflicts, false, result.registrations, result.unregistered));
+      else if (result.results.length || result.registrations.length || result.unregistered.length || result.unreachable.length || !result.conflicts.length || !canAsk) {
+        io.stdout(formatSync(result.results, canAsk ? [] : result.conflicts, false, result.registrations, result.unregistered, result.unreachable));
       }
       const failed = result.results.some((r) => !r.ok);
       if (!result.conflicts.length || !canAsk) return failed ? 2 : result.conflicts.length || result.unregistered.length ? 1 : 0;
@@ -821,7 +823,7 @@ ${file}` : folder);
       if (!skill) throw new SkillsymError("SKILL_NOT_IN_HUB", `No skill named "${rest[0]}" in the hub.`, { skill: rest[0] });
       // A --link skill is edited where it really lives: in the library.
       const folder = skill.mode === "source-link" && skill.source ? skill.source : skill.path;
-      if (!(await isDirectory(folder))) {
+      if (!(await folderIsThere(folder))) {
         throw new SkillsymError(
           "SKILL_NOT_FOUND_AT_PATH",
           `skill "${skill.name}" is registered but its folder ${folder} is missing. Restore it, or run: skillsym remove ${skill.name}`,
@@ -852,7 +854,7 @@ ${file}` : folder);
       const library = await findLibrary(hub, name, io.cwd ?? process.cwd());
       const dryRun = Boolean(values["dry-run"]);
       if (action === "open") {
-        if (!library.found) throw new UsageError(`${library.path} is not there. If it moved, run: skillsym add <new path> --link`);
+        if (!(await folderIsThere(library.path))) throw new UsageError(`${library.path} is not there. If it moved, run: skillsym add <new path> --link`);
         if (json) io.stdout(JSON.stringify({ library: library.name, path: library.path }));
         else io.stdout(library.path);
         if (io.interactive && !json) openFolder(io, library.path);
@@ -1851,7 +1853,7 @@ function formatList(skills: SkillInfo[], indent = "", libraries: string[] = []):
     if (!notes.includes(note)) notes.push(note);
     return `[${notes.indexOf(note) + 1}]`;
   };
-  const lines = skills.map((s) => `${indent}${s.name.padEnd(width)}  ${agentsOf(s).padEnd(agentWidth)}  ${mark(s)}${s.missing ? " (missing)" : ""}`.trimEnd());
+  const lines = skills.map((s) => `${indent}${s.name.padEnd(width)}  ${agentsOf(s).padEnd(agentWidth)}  ${mark(s)}${s.missing ? " (missing)" : s.unreachable ? " (not available)" : ""}`.trimEnd());
   if (notes.length) lines.push("", ...notes.map((note, i) => `${indent}[${i + 1}] ${note}`));
   return lines.join("\n");
 }
@@ -1883,7 +1885,7 @@ function formatLibraries(libraries: LibraryInfo[]): string {
   if (!libraries.length) return "No libraries yet. Link one with: skillsym add <folder> --link";
   const width = Math.max(...libraries.map((l) => l.name.length));
   return libraries
-    .map((l) => `${l.name.padEnd(width)}  ${l.skills.length} skill(s)  ${l.found ? (l.git ? "in git" : "not in git") : "NOT FOUND"}\n${" ".repeat(width)}  ${l.path}`)
+    .map((l) => `${l.name.padEnd(width)}  ${l.skills.length} skill(s)  ${l.found ? (l.git ? "in git" : "not in git") : l.unreachable ? "not available" : "NOT FOUND"}\n${" ".repeat(width)}  ${l.path}`)
     .join("\n");
 }
 
@@ -1985,7 +1987,7 @@ function skillMatches(requested: string[], name: string): boolean {
 function formatStatus(report: StatusReport, showAll: boolean, filtered: boolean, hubSkills: string, allGhosts: StatusReport["ghosts"]): string {
   const lines: string[] = [];
   if (!report.entries.length && !filtered) lines.push("No skills assigned yet. Assign one with: skillsym assign <skill> -a <agents>");
-  if (!report.entries.length && !report.unmanaged.length && !report.unregistered.length && !report.ghosts.length && filtered) lines.push("Nothing matches.");
+  if (!report.entries.length && !report.unmanaged.length && !report.unregistered.length && !report.ghosts.length && !report.unreachable.length && filtered) lines.push("Nothing matches.");
   const healthy = (s: string) => s === "synced" || s === "covered";
   // Every ghost, not only those listed: `--only` hides the list but not a ghost's other lines.
   const ghostNames = new Set(allGhosts.map((g) => g.name));
@@ -1997,6 +1999,9 @@ function formatStatus(report: StatusReport, showAll: boolean, filtered: boolean,
   const away = [
     ...report.entries.filter((e) => e.unreachable),
     ...unused.filter((m) => m.unreachable).map((m) => ({ skill: m.skill, agents: [] as string[], path: m.source })),
+    ...report.unreachable
+      .filter((u) => !report.entries.some((e) => e.skill === u.name && e.unreachable))
+      .map((u) => ({ skill: u.name, agents: u.agents, path: path.join(hubSkills, u.name) })),
   ];
   const groups = STATUS_ORDER.map((status) => ({
     status,
@@ -2108,8 +2113,8 @@ const FIX_TEXT: Record<SyncAction["type"], string> = {
 /** One problem per agent the conflict names (one with no agent when it names none). */
 function conflictProblems(c: SyncConflict, reportOnly: boolean): WatchProblem[] {
   const message =
-    c.type === "hub-skill-missing"
-      ? `hub folder deleted; restore it or run \`skillsym remove ${c.skill}\``
+    c.type === "hub-skill-missing" && !c.library
+      ? "hub folder deleted; restore it or run `skillsym clean`"
       : c.type === "missing-owned" && reportOnly
         ? "link was deleted; would re-link"
         : c.message;
@@ -2370,6 +2375,7 @@ function formatSync(
   dryRun: boolean,
   registrations: { skill: string; agents: string[] }[] = [],
   unregistered: { name: string; path: string; reason?: string }[] = [],
+  unreachable: SyncPlan["unreachable"] = [],
 ): string {
   const lines: string[] = [];
   for (const r of registrations) lines.push(`${dryRun ? "would register" : "registered"}  ${r.skill} -> ${r.agents.join(", ")}  (new hub skill)`);
@@ -2394,7 +2400,8 @@ function formatSync(
   for (const c of conflicts) {
     lines.push(`CONFLICT  ${c.skill} -> ${c.agents.join(", ") || "(unassigned)"}  (${c.path})\n          ${c.message}`);
   }
-  if (!actions.length && !conflicts.length && !registrations.length && !unregistered.length) return "Already in sync.";
+  for (const u of unreachable) lines.push(`NOT AVAILABLE  ${u.skill} -> ${u.agents.join(", ")}  (${u.path})\n          ${UNREACHABLE_HINT}`);
+  if (!lines.length) return "Already in sync.";
   if (conflicts.length) {
     lines.push(
       "",

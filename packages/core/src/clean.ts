@@ -310,10 +310,7 @@ async function cleanItem(hub: Hub, item: CleanItem, profiles: AgentProfile[], re
   return undefined;
 }
 
-/**
- * Update the skills.json deliveries of the agents that had this skill. The usual delivery leaves out
- * a library skill that cannot be seen right now; one that was delivered and is only unreachable stays.
- */
+/** Update the skills.json deliveries of the agents that had this skill. */
 async function deliver(
   hub: Hub,
   profiles: AgentProfile[],
@@ -327,17 +324,7 @@ async function deliver(
     if (agentDelivery(agent) !== "skills-json" || !agent.skillsJsonPath) continue;
     const owned = findStateManifest(state, agent.id);
     if (!agents.includes(agent.id) && !owned?.skills.includes(skill)) continue;
-
-    const check = folderChecker(reach);
-    const away = new Set<string>();
-    for (const [name, entry] of Object.entries(manifest.skills)) {
-      if (entry.mode !== "source-link" || !entry.source || !entry.agents.includes(agent.id) || !owned?.skills.includes(name)) continue;
-      if ((await check(entry.source)) === "unreachable") away.add(entry.source);
-    }
-    const applied = await applySkillsJsonDelivery(hub, agent, manifest, state, {
-      forceOverwrite: true,
-      check: async (p) => (away.has(p) ? "present" : check(p)),
-    });
+    const applied = await applySkillsJsonDelivery(hub, agent, manifest, state, { forceOverwrite: true, check: folderChecker(reach) });
     if (!applied.ok) throw new Error(applied.reason);
   }
 }
