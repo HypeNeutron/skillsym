@@ -8,7 +8,7 @@
 ### Changed
 - **`check` can newly fail** (exit 1): when a remembered library folder is gone, even with no skills left in it, and when a skill stored in the hub has lost its hub folder, even if no agent uses it (listed under `GHOST`). Both passed before.
 - **A drive or share that is not connected no longer fails `check`.** Its libraries and skills are shown as not available, with the advice to reconnect it. `status --json` adds `ghosts`, `libraries.unreachableLibraries` and `unreachable` on entries.
-- `status` recommends `skillsym clean` for ghost skills and deleted libraries, instead of `remove` or `sync`; so does `watch` for ghost skills.
+- `status` recommends `skillsym clean` for ghost skills and deleted libraries, instead of `remove` or `sync`; so does `watch` for ghost skills. For a library skill that only lost its hub link, `watch` names `add <library> --link`.
 - **`sync` leaves skills on a drive or share that is not connected alone**: it lists them as `NOT AVAILABLE` and exits 0, and no longer offers to drop them. `watch` does not report them. `sync --json` adds `unreachable`.
 - `add <library> --link` takes a same-named skill over from a library that is not connected only when the content is the same (the library moved); otherwise it skips the skill. It no longer forgets a library that is not connected.
 - `list`, `lib` and `open` say "not available" instead of "missing" or "NOT FOUND" for a drive or share that is not connected. `list --json` and `lib --json` add `unreachable`.

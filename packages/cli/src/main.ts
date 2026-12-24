@@ -2113,7 +2113,7 @@ const FIX_TEXT: Record<SyncAction["type"], string> = {
 /** One problem per agent the conflict names (one with no agent when it names none). */
 function conflictProblems(c: SyncConflict, reportOnly: boolean): WatchProblem[] {
   const message =
-    c.type === "hub-skill-missing"
+    c.type === "hub-skill-missing" && !c.library
       ? "hub folder deleted; restore it or run `skillsym clean`"
       : c.type === "missing-owned" && reportOnly
         ? "link was deleted; would re-link"

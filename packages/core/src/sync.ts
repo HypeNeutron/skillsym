@@ -63,6 +63,8 @@ export interface SyncConflict {
   message: string;
   /** Delivery mode for this conflict (omitted or "link" for directory links). */
   delivery?: DeliveryMode;
+  /** For "hub-skill-missing": the library that still has the skill, so only the hub's link to it is broken. */
+  library?: string;
 }
 
 export interface SyncPlan {
@@ -183,6 +185,11 @@ async function planEntry(hub: Hub, state: State, e: StatusEntry, plan: SyncPlan,
   if (e.status === "missing" || e.status === "dangling") {
     const stored = await check(target);
     if (stored === "unreachable") return void plan.unreachable.push(base);
+    if (stored === "gone" && e.library) {
+      const what = e.hubLinkMissing ? "missing; run" : "broken; move it away, then run";
+      const message = `the hub's link to the library is ${what} \`skillsym add "${e.library}" --link\``;
+      return void plan.conflicts.push({ type: "hub-skill-missing", ...base, message, library: e.library });
+    }
     if (stored === "gone") return void conflict("hub-skill-missing", `the hub has no folder for "${e.skill}"`);
   }
 

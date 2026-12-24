@@ -1,7 +1,7 @@
 import { existsSync, promises as fs } from "node:fs";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { SkillsymError, addSkill, assignSkills, builtinAgents, openHub, readLinkTarget, removeDirLink, removeSkills, type Hub } from "@skillsym/core";
+import { SkillsymError, addLibrary, addSkill, assignSkills, builtinAgents, openHub, readLinkTarget, removeDirLink, removeSkills, type Hub } from "@skillsym/core";
 import { createDirLink } from "../../core/src/links.js";
 import { makeSkill, makeTempDir, removeDir } from "../../core/test/helpers.js";
 import { main, makeWatchRun, type Io } from "../dist/main.js";
@@ -506,6 +506,25 @@ describe("watch with a real hub", () => {
     expect(second.problems).toHaveLength(1);
     expect(await saved()).toEqual(before);
     expect(await readLinkTarget(linkPath())).toBe(path.join(hub.skillsDir, "foo"));
+  });
+
+  it("a library skill whose hub link is missing or broken gets the add advice, as clean leaves it alone", async () => {
+    const lib = path.join(root, "my-lib");
+    await makeSkill(lib, "coding");
+    await addLibrary(hub, lib, { link: true });
+    await assignSkills(hub, { skills: ["coding"], agents: ["claude"], profiles: builtinAgents(userHome) });
+    const hubLink = path.join(hub.skillsDir, "coding");
+    const problem = async () => {
+      const { problems } = await makeWatchRun(hub, { agents: [], reportOnly: false, homedir: userHome })();
+      expect(problems).toMatchObject([{ skill: "coding", agent: "claude", kind: "hub-skill-missing" }]);
+      expect(problems[0]!.message).toContain(`skillsym add "${lib}" --link`);
+      expect(problems[0]!.message).not.toContain("skillsym clean");
+      return problems[0]!.message;
+    };
+    await removeDirLink(hubLink);
+    expect(await problem()).toContain("link to the library is missing");
+    await createDirLink(path.join(root, "nowhere"), hubLink);
+    expect(await problem()).toContain("move it away");
   });
 
   it("a hub folder on a drive that is not there is no problem, and nothing changes", async () => {
