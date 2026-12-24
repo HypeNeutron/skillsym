@@ -1019,7 +1019,7 @@ async function cleanLeftovers(hub: Hub, profiles: AgentProfile[], io: Io, json: 
   if (own.length && !yes) {
     const many = own.length === 1 ? "this 1" : `these ${own.length}`;
     const saved = path.join(hub.backupsDir, stamp, "clean");
-    if (!(await yesTo(`\n${wrap(`Clean ${many}? The current skill list is saved in ${saved} first. [y/N] (Enter = no)`, "")} `))) {
+    if (!(await yesTo(`\n${prompt(`Clean ${many}? The current skill list is saved in ${saved} first.`)}`))) {
       io.stdout("Cancelled; nothing changed.");
       return 1;
     }
@@ -1029,7 +1029,7 @@ async function cleanLeftovers(hub: Hub, profiles: AgentProfile[], io: Io, json: 
     if (!json) io.stdout(`${listed ? "\n" : ""}${formatForeign(foreign)}`);
     if (!yes) {
       const which = foreign.length === 1 ? "this link? Only the link goes" : `these ${foreign.length} links? Only the links go`;
-      takeForeign = await yesTo(`${wrap(`Delete ${which}; there are no files behind ${foreign.length === 1 ? "it" : "them"}. [y/N] (Enter = no)`, "")} `);
+      takeForeign = await yesTo(prompt(`Delete ${which}; there are no files behind ${foreign.length === 1 ? "it" : "them"}.`));
     }
   }
 
@@ -1041,6 +1041,14 @@ async function cleanLeftovers(hub: Hub, profiles: AgentProfile[], io: Io, json: 
   else io.stdout(`\n${formatCleaned(results, applied.backup, yes)}`);
   if (results.some((r) => r.outcome === "failed")) return 2;
   return results.some((r) => r.outcome === "skipped") ? 1 : 0;
+}
+
+/** A yes/no question within 80 columns, keeping "(Enter = no)" in one piece. */
+function prompt(question: string): string {
+  const text = wrap(question, "");
+  const keys = "[y/N] (Enter = no) ";
+  const last = text.slice(text.lastIndexOf("\n") + 1);
+  return `${text}${last.length + keys.length > 80 ? "\n" : " "}${keys}`;
 }
 
 /** Break at spaces to fit 80 columns; a path longer than that stays whole. */
@@ -1124,7 +1132,7 @@ function formatCleaned(results: (CleanResult | { item: CleanItem; outcome: "left
     const what = left === 1 ? "1 broken link" : `${left} broken links`;
     lines.push(`Left ${what} in place.${yes ? ` Run \`skillsym clean\` in a terminal to delete ${left === 1 ? "it" : "them"}.` : ""}`);
   }
-  if (backup) lines.push(`The skill list from before is saved in ${backup}`);
+  if (backup) lines.push(wrap(`The skill list from before is saved in ${backup}`, ""));
   return lines.join("\n");
 }
 
