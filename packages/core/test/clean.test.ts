@@ -261,6 +261,32 @@ describe("what clean must not do", () => {
     ]);
   });
 
+  it("leaves a hub skill whose folder is on an offline share alone", async () => {
+    const share = path.join(root, "share");
+    await stored("far", []);
+    await removeDir(path.join(hub.skillsDir, "far"));
+    await createDirLink(path.join(share, "far"), path.join(hub.skillsDir, "far"));
+    offline(share, ["far"]);
+    const found = await plan();
+    expect(found.items).toEqual([]);
+    expect(found.unreachable).toEqual([{ kind: "skill", path: path.join(hub.skillsDir, "far") }]);
+  });
+
+  it("skips what became unreachable after the list was shown", async () => {
+    const share = path.join(root, "share");
+    const lib = await library("share/my-skills", ["coding"]);
+    const link = await foreignLink("remote", path.join(share, "remote"));
+    await removeDir(lib);
+    const items = (await plan()).items;
+    const state = await tree();
+    offline(share, ["coding"]);
+    const result = await apply(items);
+    vi.restoreAllMocks();
+    expect(outcomes(result)).toEqual(["skipped", "skipped"]);
+    expect(await tree()).toEqual(state);
+    expect(await readLinkTarget(link)).not.toBeNull();
+  });
+
   it("keeps an unreachable library's skills in skills.json while cleaning a ghost", async () => {
     const share = path.join(root, "share");
     await library("share/my-skills", ["coding"], [], ["antigravity"]);

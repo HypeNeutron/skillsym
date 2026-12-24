@@ -134,6 +134,45 @@ describe("clean changes nothing without a yes", () => {
   });
 });
 
+describe("clean with only links other tools made", () => {
+  beforeEach(foreign);
+
+  it.each([
+    ["no", ["clean"], ["n"], 0],
+    ["Enter", ["clean"], [""], 0],
+    ["Ctrl+C", ["clean"], [CTRL_C], 1],
+    ["-y", ["clean", "-y"], [], 0],
+  ] as const)("changes nothing on %s", async (_, args, answers, code) => {
+    const before = await tree();
+    expect(await main([...args], io([...answers]))).toBe(code);
+    expect(await tree()).toEqual(before);
+    await expect(fs.stat(path.join(home, "backups"))).rejects.toThrow();
+  });
+});
+
+describe("clean keeps a path with spaces on one line", () => {
+  it("in the list, the question and the last line", async () => {
+    root = path.join(root, "John Doe and a long folder name", "with more words in it");
+    home = path.join(root, "the hub");
+    user = path.join(root, "user");
+    await fs.mkdir(user, { recursive: true });
+    const lib = await leftovers();
+    expect(await main(["clean"], io(["y"]))).toBe(0);
+    expect(text()).toContain(lib);
+    expect(questions[0]).toContain(path.join(home, "backups"));
+    expect(out.at(-1)).toContain(path.join(home, "backups"));
+    expect(questions[0]).toContain("Clean these 2?");
+  });
+
+  it("asks about one item in the singular", async () => {
+    await main(["add", await makeSkill(path.join(root, "src"), "one")], io());
+    await removeDir(path.join(home, "skills", "one"));
+    await fs.mkdir(path.join(home, "skills"), { recursive: true });
+    expect(await main(["clean"], io(["n"]))).toBe(1);
+    expect(questions[0]).toContain("Clean this one?");
+  });
+});
+
 describe("clean refuses when every stored skill is a ghost", () => {
   it.each([[["-y"]], [["--dry-run"]], [[]]])("with %s", async (flags) => {
     await main(["add", await makeSkill(path.join(root, "src"), "one")], io());

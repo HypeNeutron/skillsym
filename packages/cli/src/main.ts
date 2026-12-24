@@ -1002,14 +1002,14 @@ async function cleanLeftovers(hub: Hub, profiles: AgentProfile[], io: Io, json: 
   const foreign = plan.items.filter((i) => i.kind === "foreign-link");
   const listed = formatLeftovers(own, plan.unreachable);
 
-  if (dryRun) {
-    if (json) io.stdout(JSON.stringify({ dryRun, ...plan }));
-    else io.stdout([listed, foreign.length ? formatForeign(foreign) : ""].filter(Boolean).join("\n\n") || "Nothing to clean.");
+  if (!plan.items.length) {
+    if (json) io.stdout(JSON.stringify({ dryRun, ...plan, ...(dryRun ? {} : { results: [] }) }));
+    else io.stdout(["Nothing to clean.", listed].filter(Boolean).join("\n\n"));
     return 0;
   }
-  if (!plan.items.length) {
-    if (json) io.stdout(JSON.stringify({ dryRun, ...plan, results: [] }));
-    else io.stdout(["Nothing to clean.", listed].filter(Boolean).join("\n\n"));
+  if (dryRun) {
+    if (json) io.stdout(JSON.stringify({ dryRun, ...plan }));
+    else io.stdout([listed, foreign.length ? formatForeign(foreign) : ""].filter(Boolean).join("\n\n"));
     return 0;
   }
 
@@ -1017,9 +1017,9 @@ async function cleanLeftovers(hub: Hub, profiles: AgentProfile[], io: Io, json: 
   const yesTo = async (question: string) => ["y", "yes"].includes((await io.ask!(question)).trim().toLowerCase());
   if (!json && listed) io.stdout(listed);
   if (own.length && !yes) {
-    const many = own.length === 1 ? "this 1" : `these ${own.length}`;
+    const many = own.length === 1 ? "this one" : `these ${own.length}`;
     const saved = path.join(hub.backupsDir, stamp, "clean");
-    if (!(await yesTo(`\n${prompt(`Clean ${many}? The current skill list is saved in ${saved} first.`)}`))) {
+    if (!(await yesTo(`\n${prompt(`Clean ${many}? The current skill list is saved in ${whole(saved)} first.`)}`))) {
       io.stdout("Cancelled; nothing changed.");
       return 1;
     }
@@ -1051,6 +1051,9 @@ function prompt(question: string): string {
   return `${text}${last.length + keys.length > 80 ? "\n" : " "}${keys}`;
 }
 
+/** Keeps a path with spaces in it on one line through `wrap`; no path can hold the stand-in. */
+const whole = (p: string) => p.replaceAll(" ", "\0");
+
 /** Break at spaces to fit 80 columns; a path longer than that stays whole. */
 function wrap(text: string, indent: string): string {
   const lines: string[] = [];
@@ -1061,7 +1064,7 @@ function wrap(text: string, indent: string): string {
       line = word;
     } else line = line ? `${line} ${word}` : word;
   }
-  return [...lines, line].join(`\n${indent}`);
+  return [...lines, line].join(`\n${indent}`).replaceAll("\0", " ");
 }
 
 const cleanName = (item: CleanItem) => (item.kind === "skill" ? item.name : item.kind === "library" ? path.basename(item.path) : item.path);
@@ -1073,7 +1076,7 @@ function cleanReasons(item: Exclude<CleanItem, { kind: "foreign-link" }>): strin
     return [`its folder in the hub is gone; ${used}`, ...(item.remote ? [`to get it back instead: skillsym add ${item.remote}`] : [])];
   }
   const { keep, lose } = item;
-  const reasons = [`folder not found: ${item.path}`];
+  const reasons = [`folder not found: ${whole(item.path)}`];
   if (keep.length) reasons.push(`${keep.length === 1 ? "1 skill stays as a real copy" : `${keep.length} skills stay as real copies`}: ${keep.join(", ")}`);
   if (lose.length) reasons.push(`${lose.length === 1 ? "1 skill has no copy" : `${lose.length} skills have no copy`} and will be removed: ${lose.join(", ")}`);
   if (!keep.length && !lose.length) reasons.push("no skills are linked from it; it is only forgotten");
@@ -1124,7 +1127,8 @@ function formatCleaned(results: (CleanResult | { item: CleanItem; outcome: "left
     lines.push(heading);
     for (const r of these) {
       lines.push(`  ${cleanKind(r.item.kind)}  ${cleanName(r.item)}`);
-      if (r.reason) lines.push(`    ${wrap(r.reason, "    ")}`);
+      // Not wrapped: it can quote a path.
+      if (r.reason) lines.push(`    ${r.reason}`);
     }
   }
   const left = results.filter((r) => r.outcome === "left").length;
@@ -1132,7 +1136,7 @@ function formatCleaned(results: (CleanResult | { item: CleanItem; outcome: "left
     const what = left === 1 ? "1 broken link" : `${left} broken links`;
     lines.push(`Left ${what} in place.${yes ? ` Run \`skillsym clean\` in a terminal to delete ${left === 1 ? "it" : "them"}.` : ""}`);
   }
-  if (backup) lines.push(wrap(`The skill list from before is saved in ${backup}`, ""));
+  if (backup) lines.push(wrap(`The skill list from before is saved in ${whole(backup)}`, ""));
   return lines.join("\n");
 }
 
