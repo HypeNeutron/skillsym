@@ -1,4 +1,5 @@
 import { existsSync, promises as fs } from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { addLibrary, openHub } from "@skillsym/core";
@@ -8,7 +9,7 @@ import { main, type Io } from "../dist/main.js";
 /** The same folder through this computer's own network share. */
 const onShare = (p: string) => `\\\\localhost\\${p[0]}$${p.slice(2)}`;
 // Windows only, and only where the account may use the built-in drive share.
-const noShare = process.platform !== "win32" || !existsSync(onShare(path.resolve("/")));
+const noShare = process.platform !== "win32" || !existsSync(onShare(os.tmpdir()));
 
 let root: string;
 let home: string;
