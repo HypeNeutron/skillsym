@@ -35,6 +35,12 @@ import {
   abortImport,
   readPendingImport,
   removeSkills,
+  planClean,
+  applyClean,
+  backupStamp,
+  type CleanItem,
+  type CleanPlan,
+  type CleanResult,
   eject,
   initSkill,
   hubLocationWarnings,
@@ -63,6 +69,7 @@ import {
   type UpstreamReviewResult,
   resolveConflicts,
   scanStatus,
+  isClean,
   type UnlinkResult,
   type LibraryInfo,
   readManifest,
@@ -169,6 +176,8 @@ Commands:
   lib open <name>               Print a library's folder and open it
   lib unlink <name>             Stop using a library but keep its skills: agents keep working on real hub copies
   lib rm <name>                 Remove a library's skills from the hub and every agent (asks first; files stay)
+  clean [--dry-run]             Remove what skills and libraries deleted outside skillsym left behind (lists it
+                                and asks first; the skill list is saved in backups)
   completion <shell>            Print the script that turns on Tab for skill names: powershell, bash or zsh
   config                        Show the config file's location and every agent with its skills folder
   config add <id> <folder>      Add an agent to the config file
@@ -194,7 +203,7 @@ Options:
   --link             With add: link to your library instead of copying (the library stays the source of truth)
   --upstream <skill> With add: watch a repo for an existing orchestrator skill without editing its files
   --mark-reviewed    With update: mark watched orchestrator upstream changes as reviewed
-  -y, --yes          Never ask questions: sync/import conflicts are reported and left alone; remove and eject proceed
+  -y, --yes          Never ask questions: sync/import conflicts are reported and left alone; remove, eject and clean proceed
   -g, --global       User-level skills (the default; accepted for familiarity with npx skills)
   -p, --project      Project-level skills: not available yet (see the Roadmap)
   --json             Machine-readable output
@@ -224,6 +233,7 @@ export const COMMAND_OPTIONS: Record<string, string[]> = {
   remove: ["agent", "skill", "all", "dry-run", "yes"],
   rm: ["agent", "skill", "all", "dry-run", "yes"],
   eject: ["agent", "skill", "dry-run", "yes"],
+  clean: ["dry-run", "yes"],
   config: [],
   open: ["agent"],
   completion: [],
@@ -434,9 +444,12 @@ async function run(argv: string[], io: Io, json: boolean): Promise<ExitCode> {
   const profiles = await loadProfiles(hub, userHome(io.env));
   // --all fills in what was not named: "--all -a codex" is every skill, for Codex only.
   const agents = values.agent?.length ? values.agent : values.all ? ["*"] : [];
-  const showsPending = writes || command === "status" || command === "check";
   const locationWarnings = hubLocationWarnings(hub, io.env);
-  if (writes && !json) for (const w of locationWarnings) io.stderr(`warning: ${w.message}`);
+  // clean changes things too, but is not in `writes`: openHub would create a missing skills folder, and clean must see
+  // that it is missing to refuse.
+  const changes = writes || (command === "clean" && !values["dry-run"]);
+  const showsPending = changes || command === "status" || command === "check";
+  if (changes && !json) for (const w of locationWarnings) io.stderr(`warning: ${w.message}`);
   if (showsPending && !(command === "import" && (values.continue || values.abort))) {
     const pending = await readPendingImport(hub);
     if (pending) io.stderr(`warning: a merge of "${pending.skill}" is still open in ${pending.mergeDir}; finish it with \`skillsym import --continue\` or drop it with \`--abort\`.`);
@@ -525,6 +538,7 @@ ${OPEN_HINT}`);
       const view: StatusReport = {
         ...report,
         entries: chosen.entries.filter((e) => !only.length || only.includes(e.status)),
+        ghosts: chosen.ghosts.filter(() => !only.length || only.includes("dangling")),
         unmanaged: chosen.unmanaged.filter(() => !only.length || only.includes("unmanaged")),
         // Hub folders belong to no agent: a skill or agent filter narrows them away, --only keeps them when asked.
         unregistered: report.unregistered.filter((u) => !values.agent?.length && (!only.length || only.includes("unregistered"))).filter(
@@ -532,15 +546,16 @@ ${OPEN_HINT}`);
         ),
       };
       // What is clean depends on what was asked about; a report on everything keeps its library checks.
-      if (filtered || only.length) view.clean = view.entries.every((e) => e.status === "synced" || e.status === "covered") && !view.unregistered.length;
+      if (filtered || only.length) view.clean = isClean(view);
       const watchStatus = command === "status" ? await readWatchStatus(hub) : null;
       if (json) io.stdout(JSON.stringify(watchStatus ? { ...view, watch: watchStatus } : view));
       else {
         if (watchStatus) io.stdout(formatWatchLine(watchStatus));
-        io.stdout(formatStatus(view, Boolean(values.all) || only.length > 0, filtered || only.length > 0));
+        io.stdout(formatStatus(view, Boolean(values.all) || only.length > 0, filtered || only.length > 0, hub.skillsDir, report.ghosts));
         // It just said "assign <skill>": show which.
+        // Listing looks through the hub's links, which fails for a share that is offline: the list is only a help.
         if (!report.entries.length && !filtered && !only.length) {
-          const inHub = await listSkills(hub);
+          const inHub = await listSkills(hub).catch(() => []);
           if (inHub.length) io.stdout(skillChoices(inHub));
         }
         if (command === "status") io.stdout(`
@@ -723,6 +738,10 @@ ${OPEN_HINT}`);
       if (json) io.stdout(JSON.stringify({ dryRun, ...result }));
       else io.stdout(formatRemove(result, dryRun));
       return 0;
+    }
+    case "clean": {
+      if (rest.length) throw new UsageError("clean takes no names; for one skill or library use `skillsym remove` or `skillsym lib`.");
+      return cleanLeftovers(hub, profiles, io, json, Boolean(values["dry-run"]), Boolean(values.yes));
     }
     case "eject": {
       const skills = [...rest, ...(values.skill ?? [])];
@@ -971,6 +990,156 @@ ${file}` : folder);
     default:
       throw new UsageError(`Unknown command "${command}".\n\n${USAGE}`);
   }
+}
+
+/**
+ * `clean`: list the leftovers, ask (once for skillsym's own, once for links other tools made), then clean.
+ * Both questions come before any change, so stopping at either leaves everything as it was.
+ */
+async function cleanLeftovers(hub: Hub, profiles: AgentProfile[], io: Io, json: boolean, dryRun: boolean, yes: boolean): Promise<ExitCode> {
+  const canAsk = Boolean(io.interactive && io.ask && !json);
+  if (!dryRun && !yes && !canAsk) throw new UsageError("clean asks before it changes anything: add -y, or preview it with --dry-run.");
+  const plan = await planClean(hub, { profiles });
+  const own = plan.items.filter((i) => i.kind !== "foreign-link");
+  const foreign = plan.items.filter((i) => i.kind === "foreign-link");
+  const listed = formatLeftovers(own, plan.unreachable);
+
+  if (!plan.items.length) {
+    if (json) io.stdout(JSON.stringify({ dryRun, ...plan, ...(dryRun ? {} : { results: [] }) }));
+    else io.stdout(["Nothing to clean.", listed].filter(Boolean).join("\n\n"));
+    return 0;
+  }
+  if (dryRun) {
+    if (json) io.stdout(JSON.stringify({ dryRun, ...plan }));
+    else io.stdout([listed, foreign.length ? formatForeign(foreign) : ""].filter(Boolean).join("\n\n"));
+    return 0;
+  }
+
+  const stamp = backupStamp();
+  const yesTo = async (question: string) => ["y", "yes"].includes((await io.ask!(question)).trim().toLowerCase());
+  if (!json && listed) io.stdout(listed);
+  if (own.length && !yes) {
+    const many = own.length === 1 ? "this one" : `these ${own.length}`;
+    const saved = path.join(hub.backupsDir, stamp, "clean");
+    if (!(await yesTo(`\n${prompt(`Clean ${many}? The current skill list is saved in ${whole(saved)} first.`)}`))) {
+      io.stdout("Cancelled; nothing changed.");
+      return 1;
+    }
+  }
+  let takeForeign = false;
+  if (foreign.length) {
+    if (!json) io.stdout(`${listed ? "\n" : ""}${formatForeign(foreign)}`);
+    if (!yes) {
+      const which = foreign.length === 1 ? "this link? Only the link goes" : `these ${foreign.length} links? Only the links go`;
+      takeForeign = await yesTo(prompt(`Delete ${which}; there are no files behind ${foreign.length === 1 ? "it" : "them"}.`));
+    }
+  }
+
+  const chosen = takeForeign ? plan.items : own;
+  const applied: { backup?: string; results: CleanResult[] } = chosen.length ? await applyClean(hub, chosen, { stamp, profiles }) : { results: [] };
+  const left = takeForeign ? [] : foreign.map((item) => ({ item, outcome: "left" as const }));
+  const results = [...applied.results, ...left];
+  if (json) io.stdout(JSON.stringify({ dryRun, ...plan, ...(applied.backup ? { backup: applied.backup } : {}), results }));
+  else io.stdout(`\n${formatCleaned(results, applied.backup, yes)}`);
+  if (results.some((r) => r.outcome === "failed")) return 2;
+  return results.some((r) => r.outcome === "skipped") ? 1 : 0;
+}
+
+/** A yes/no question within 80 columns, keeping "(Enter = no)" in one piece. */
+function prompt(question: string): string {
+  const text = wrap(question, "");
+  const keys = "[y/N] (Enter = no) ";
+  const last = text.slice(text.lastIndexOf("\n") + 1);
+  return `${text}${last.length + keys.length > 80 ? "\n" : " "}${keys}`;
+}
+
+/** Keeps a path with spaces in it on one line through `wrap`; no path can hold the stand-in. */
+const whole = (p: string) => p.replaceAll(" ", "\0");
+
+/** Break at spaces to fit 80 columns; a path longer than that stays whole. */
+function wrap(text: string, indent: string): string {
+  const lines: string[] = [];
+  let line = "";
+  for (const word of text.split(" ")) {
+    if (line && indent.length + line.length + 1 + word.length > 80) {
+      lines.push(line);
+      line = word;
+    } else line = line ? `${line} ${word}` : word;
+  }
+  return [...lines, line].join(`\n${indent}`).replaceAll("\0", " ");
+}
+
+const cleanName = (item: CleanItem) => (item.kind === "skill" ? item.name : item.kind === "library" ? path.basename(item.path) : item.path);
+const cleanKind = (kind: CleanItem["kind"]) => (kind === "foreign-link" ? "link" : kind).padEnd(7);
+
+function cleanReasons(item: Exclude<CleanItem, { kind: "foreign-link" }>): string[] {
+  if (item.kind === "skill") {
+    const used = item.agents.length ? `used by ${item.agents.join(", ")}` : "no agent uses it";
+    return [`its folder in the hub is gone; ${used}`, ...(item.remote ? [`to get it back instead: skillsym add ${item.remote}`] : [])];
+  }
+  const { keep, lose } = item;
+  const reasons = [`folder not found: ${whole(item.path)}`];
+  if (keep.length) reasons.push(`${keep.length === 1 ? "1 skill stays as a real copy" : `${keep.length} skills stay as real copies`}: ${keep.join(", ")}`);
+  if (lose.length) reasons.push(`${lose.length === 1 ? "1 skill has no copy" : `${lose.length} skills have no copy`} and will be removed: ${lose.join(", ")}`);
+  if (!keep.length && !lose.length) reasons.push("no skills are linked from it; it is only forgotten");
+  return reasons;
+}
+
+/** skillsym's own leftovers with their reasons, then what was left alone because it cannot be seen. */
+function formatLeftovers(items: CleanItem[], unreachable: CleanPlan["unreachable"]): string {
+  const groups: string[] = [];
+  const own = items.filter((i) => i.kind !== "foreign-link");
+  if (own.length) {
+    const column = Math.min(30, 13 + Math.max(...own.map((i) => cleanName(i).length)));
+    const indent = " ".repeat(column);
+    const lines = ["Leftovers found:"];
+    for (const item of own) {
+      const head = `  ${cleanKind(item.kind)}  ${cleanName(item)}`;
+      const reasons = cleanReasons(item).map((r) => wrap(r, indent));
+      if (head.length + 2 > column) lines.push(head, `${indent}${reasons[0]}`);
+      else lines.push(`${head.padEnd(column)}${reasons[0]}`);
+      lines.push(...reasons.slice(1).map((r) => `${indent}${r}`));
+    }
+    groups.push(lines.join("\n"));
+  }
+  if (unreachable.length) {
+    groups.push(["Not touched, the drive or share is not available:", ...unreachable.map((u) => `  ${cleanKind(u.kind)}  ${u.path}`)].join("\n"));
+  }
+  return groups.join("\n\n");
+}
+
+function formatForeign(links: Extract<CleanItem, { kind: "foreign-link" }>[]): string {
+  const one = links.length === 1;
+  return [
+    one ? "1 broken link was not made by skillsym:" : `${links.length} broken links were not made by skillsym:`,
+    ...links.map((l) => {
+      const line = `  ${l.path} -> ${l.target} (not there)`;
+      return line.length <= 80 ? line : `  ${l.path}\n    -> ${l.target} (not there)`;
+    }),
+    wrap(`${one ? "Another tool made it" : "Other tools made them"}, so skillsym cannot know whether you still want ${one ? "it" : "them"}.`, ""),
+  ].join("\n");
+}
+
+function formatCleaned(results: (CleanResult | { item: CleanItem; outcome: "left"; reason?: string })[], backup: string | undefined, yes: boolean): string {
+  const lines: string[] = [];
+  const headings = { cleaned: "Cleaned:", skipped: "Skipped; run `skillsym clean` again:", failed: "Failed:" } as const;
+  for (const [outcome, heading] of Object.entries(headings)) {
+    const these = results.filter((r) => r.outcome === outcome);
+    if (!these.length) continue;
+    lines.push(heading);
+    for (const r of these) {
+      lines.push(`  ${cleanKind(r.item.kind)}  ${cleanName(r.item)}`);
+      // Not wrapped: it can quote a path.
+      if (r.reason) lines.push(`    ${r.reason}`);
+    }
+  }
+  const left = results.filter((r) => r.outcome === "left").length;
+  if (left) {
+    const what = left === 1 ? "1 broken link" : `${left} broken links`;
+    lines.push(`Left ${what} in place.${yes ? ` Run \`skillsym clean\` in a terminal to delete ${left === 1 ? "it" : "them"}.` : ""}`);
+  }
+  if (backup) lines.push(wrap(`The skill list from before is saved in ${whole(backup)}`, ""));
+  return lines.join("\n");
 }
 
 /** `add <library>`: copy every skill in a folder of skills into the hub, then optionally assign them. */
@@ -1270,12 +1439,13 @@ function formatLibrary(items: LibraryItem[], library: string, dryRun: boolean, l
   const repoint = items.filter((i) => i.type === "repoint");
   const adopt = items.filter((i) => i.type === "adopt");
   const unchanged = items.filter((i) => i.type === "unchanged");
+  const relink = items.filter((i) => i.type === "relink");
   const skip = items.filter((i) => i.type === "skip");
   const how = link ? "linked to the library" : "copied into the hub";
   const lines: string[] = [];
   const width = Math.max(...items.map((i) => i.name.length));
   // Keep the first line even at 0 when nothing else happened, so the result is never blank.
-  if (add.length || (!repoint.length && !adopt.length && !unchanged.length)) {
+  if (add.length || (!repoint.length && !adopt.length && !unchanged.length && !relink.length)) {
     lines.push(`${dryRun ? "Would add" : "Added"} ${add.length} skill(s) from ${library} (${how}):`);
     for (const i of add) lines.push(`  ${i.name.padEnd(width)}  ${path.relative(library, i.path) || "."}`);
   }
@@ -1289,6 +1459,10 @@ function formatLibrary(items: LibraryItem[], library: string, dryRun: boolean, l
     // One operation shares one backup folder: say it once.
     const backup = adopt[0]?.backup;
     if (backup) lines.push(`Hub copies backed up in ${path.dirname(backup)}`);
+  }
+  if (relink.length) {
+    lines.push(`${dryRun ? "Would restore" : "Restored"} the hub link of ${relink.length} skill(s) from ${library}:`);
+    for (const i of relink) lines.push(`  ${i.name}`);
   }
   if (unchanged.length) lines.push(`Already linked from this library: ${unchanged.map((i) => i.name).join(", ")}`);
   if (skip.length) {
@@ -1767,9 +1941,16 @@ const STATUS_HINT: Record<StatusReport["entries"][number]["status"], string> = {
 /** Fine first, so what needs attention ends up next to the summary. */
 const STATUS_ORDER = ["synced", "covered", "missing", "dangling", "replaced", "blocked", "orphaned", "duplicate", "source-missing", "unmanaged", "unregistered"];
 
-function entryHint(e: StatusReport["entries"][number]): string {
+const GHOST_HINT = "the skill's hub folder was deleted; restore it, or run `skillsym clean`";
+const UNREACHABLE_HINT = "its drive or share is not connected; reconnect it";
+
+/** Advice for one entry; "\n" in it is a line break. */
+function entryHint(e: StatusReport["entries"][number], ghost: boolean): string {
+  const relink = `\`skillsym add "${e.library}" --link\``;
+  if (e.hubLinkMissing) return `the hub's link to the library is missing; run\n${relink}`;
+  if (e.status === "dangling" && e.hubMissing && e.library) return `the hub's link to the library is broken; move it away, then run\n${relink}`;
   // A ghost: the hub folder itself is gone, so there is nothing for `sync` to re-link.
-  if (e.status === "dangling" && e.hubMissing) return "the skill's hub folder was deleted; restore it, or run `skillsym remove <skill>`";
+  if (ghost && (e.status === "dangling" || e.status === "missing")) return GHOST_HINT;
   let hint = STATUS_HINT[e.status];
   if (e.delivery === "skills-json") {
     if (e.status === "missing") {
@@ -1801,27 +1982,51 @@ function skillMatches(requested: string[], name: string): boolean {
   });
 }
 
-function formatStatus(report: StatusReport, showAll: boolean, filtered: boolean): string {
+function formatStatus(report: StatusReport, showAll: boolean, filtered: boolean, hubSkills: string, allGhosts: StatusReport["ghosts"]): string {
   const lines: string[] = [];
   if (!report.entries.length && !filtered) lines.push("No skills assigned yet. Assign one with: skillsym assign <skill> -a <agents>");
-  if (!report.entries.length && !report.unmanaged.length && !report.unregistered.length && filtered) lines.push("Nothing matches.");
+  if (!report.entries.length && !report.unmanaged.length && !report.unregistered.length && !report.ghosts.length && filtered) lines.push("Nothing matches.");
   const healthy = (s: string) => s === "synced" || s === "covered";
-  for (const status of STATUS_ORDER) {
+  // Every ghost, not only those listed: `--only` hides the list but not a ghost's other lines.
+  const ghostNames = new Set(allGhosts.map((g) => g.name));
+  const indent = (hint: string, by: string) => by + hint.replace(/\n/g, `\n${by}`);
+  const libraries = filtered ? { missing: [], newSkills: [], missingLibraries: [], unreachableLibraries: [], folders: [] } : report.libraries;
+  // A library skill no agent uses has no entry of its own.
+  const unused = libraries.missing.filter((m) => !report.entries.some((e) => e.skill === m.skill));
+  // Skills on a drive that is away get their own group: they are reported, but are not drift.
+  const away = [
+    ...report.entries.filter((e) => e.unreachable),
+    ...unused.filter((m) => m.unreachable).map((m) => ({ skill: m.skill, agents: [] as string[], path: m.source })),
+  ];
+  const groups = STATUS_ORDER.map((status) => ({
+    status,
+    group: report.entries.filter((e) => e.status === status && !e.unreachable),
+    hintOf: (e: { skill: string }) => entryHint(e as StatusReport["entries"][number], ghostNames.has(e.skill)),
+  }));
+  groups.push({ status: "not available", group: away as StatusReport["entries"], hintOf: () => UNREACHABLE_HINT });
+  for (const { status, group, hintOf } of groups) {
     if (!showAll && healthy(status)) continue;
-    const group = report.entries.filter((e) => e.status === status);
     if (!group.length) continue;
     if (lines.length) lines.push("");
     lines.push(`${healthy(status) ? status : status.toUpperCase()} (${group.length})`);
-    const hints = new Set(group.map(entryHint));
+    const hints = new Set(group.map(hintOf));
     // The same advice for all of them reads once, under the heading.
     const shared = hints.size === 1 && group.length > 1;
-    if (shared && [...hints][0]) lines.push(`  ${[...hints][0]}`);
+    if (shared && [...hints][0]) lines.push(indent([...hints][0]!, "  "));
     const width = Math.max(...group.map((e) => e.skill.length));
     for (const e of group) {
       const who = e.agents.length ? e.agents.join(", ") : "(unassigned)";
-      const hint = entryHint(e);
-      lines.push(`  ${e.skill.padEnd(width)} -> ${who}  (${e.path})${hint && !shared ? `\n      ${hint}` : ""}`);
+      const hint = hintOf(e);
+      lines.push(`  ${e.skill.padEnd(width)} -> ${who}  (${e.path})${hint && !shared ? `\n${indent(hint, "      ")}` : ""}`);
     }
+  }
+  // Ghosts that a DANGLING line shows already are not listed twice.
+  const ghosts = report.ghosts.filter((g) => !report.entries.some((e) => e.skill === g.name && e.status === "dangling"));
+  if (ghosts.length) {
+    if (lines.length) lines.push("");
+    lines.push(`GHOST (${ghosts.length})`, `  ${GHOST_HINT}`);
+    const width = Math.max(...ghosts.map((g) => g.name.length));
+    for (const g of ghosts) lines.push(`  ${g.name.padEnd(width)} -> ${g.agents.join(", ") || "(unassigned)"}  (${path.join(hubSkills, g.name)})`);
   }
   if (report.unmanaged.length) {
     if (lines.length) lines.push("");
@@ -1846,8 +2051,7 @@ function formatStatus(report: StatusReport, showAll: boolean, filtered: boolean)
     lines.push("  in the hub but not in the manifest; register and link with `skillsym sync` or `skillsym assign <name> -a <agents>`");
   }
   if (lines.length) lines.push("");
-  const libraries = filtered ? { missing: [], newSkills: [], missingLibraries: [], folders: [] } : report.libraries;
-  for (const m of libraries.missing.filter((m) => !report.entries.some((e) => e.skill === m.skill))) {
+  for (const m of unused.filter((m) => !m.unreachable)) {
     lines.push(`SOURCE-MISSING  ${m.skill} (not assigned)  library folder ${m.source || "(unknown)"} is gone; run \`skillsym add <new library path> --link\` if it moved`);
   }
   const byLibrary = new Map<string, string[]>();
@@ -1856,17 +2060,26 @@ function formatStatus(report: StatusReport, showAll: boolean, filtered: boolean)
     lines.push(`new in library ${library}: ${names.join(", ")} — add them with \`skillsym add "${library}" --link\``);
   }
   for (const l of libraries.missingLibraries) {
-    lines.push(`library not found: ${l} — if it moved, run \`skillsym add <new path> --link\`; if it was deleted, \`skillsym sync\` can restore its skills from their latest snapshots or drop them`);
+    lines.push(
+      libraries.unreachableLibraries.includes(l)
+        ? `library not available: ${l} —\n  its drive or share is not connected; reconnect it`
+        : `library not found: ${l} —\n  if it moved, run \`skillsym add <new path> --link\`;\n  if it was deleted, run \`skillsym clean\``,
+    );
   }
   if (showAll && libraries.folders.length) {
     lines.push("", `libraries (${libraries.folders.length})`);
-    for (const f of libraries.folders) lines.push(`  ${f.path}  ${f.found ? "found" : "NOT FOUND"}, ${f.skills} skill(s) linked${f.found && !f.git ? ", not in git" : ""}`);
+    for (const f of libraries.folders) lines.push(`  ${f.path}  ${f.found ? "found" : f.unreachable ? "not available" : "NOT FOUND"}, ${f.skills} skill(s) linked${f.found && !f.git ? ", not in git" : ""}`);
   }
   for (const w of report.warnings) lines.push(`warning: ${w.message}`);
 
   const counts = new Map<string, number>();
-  for (const e of report.entries) counts.set(e.status, (counts.get(e.status) ?? 0) + 1);
+  for (const e of report.entries) if (!e.unreachable) counts.set(e.status, (counts.get(e.status) ?? 0) + 1);
   const summary = [...counts].map(([s, n]) => `${n} ${s}`);
+  if (away.length) summary.push(`${away.length} not available`);
+  if (ghosts.length) summary.push(`${ghosts.length} ghost${ghosts.length === 1 ? "" : "s"}`);
+  // A library that is gone can be the only problem, and check must not fail without saying so.
+  const gone = libraries.missingLibraries.length - libraries.unreachableLibraries.length;
+  if (gone) summary.push(`${gone} librar${gone === 1 ? "y" : "ies"} not found`);
   if (report.unmanaged.length) summary.push(`${report.unmanaged.length} unmanaged`);
   if (report.unregistered.length) summary.push(`${report.unregistered.length} not registered`);
   const hidden = !showAll && report.entries.some((e) => healthy(e.status));

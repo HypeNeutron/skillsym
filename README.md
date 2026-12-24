@@ -208,7 +208,8 @@ sees it. skillsym notices it: `status` lists it under "Not registered" and `chec
 
 Ignored: loose files such as `.zip`, folders starting with `.` or `tmp`, folders without a `SKILL.md`, and names
 that are not valid skill names. A folder whose `SKILL.md` `name:` differs from the folder name is reported and never
-registered; rename one of them. A registered skill whose folder you deleted by hand is reported, never unlinked for you.
+registered; rename one of them. A registered skill whose folder you deleted by hand is reported, and only unlinked when
+you run `skillsym clean` or `remove`.
 
 ## Commands
 
@@ -224,7 +225,7 @@ registered; rename one of them. A registered skill whose folder you deleted by h
 | `skillsym list [-a agents]` / `ls` | List hub skills, their agents, and where linked/remote skills come from. A skill whose hub folder is gone is marked `(missing)` (`missing: true` in `--json`). |
 | `skillsym open [<skill>] [-a <agent>]` | Print a folder and open it in `$EDITOR`, or your file manager: the hub's skills folder, a skill's hub folder (a `--link` skill opens in your library), an agent's skills folder (`-a`, one agent; `agy` opens the folder of its `skills.json`), or the agent's folder with the skill selected. If a folder is missing, or the skill is not linked into that agent, it says so and exits 2. Without a terminal, or with `--json`, it only prints the path. |
 | `skillsym status [skill...] [-a agents] [--only states] [--all]` | Show links by status: what needs attention, unmanaged skills, news from linked libraries, and a count. `--all` also lists links that are fine; `--only` and names narrow it. |
-| `skillsym check` | Same as `status`, but exits 1 if anything is not in sync (for CI and scripts). |
+| `skillsym check` | Same as `status`, but exits 1 if anything is not in sync, a skill is a ghost or a library is gone (for CI and scripts). A drive or share that is not connected does not fail it. |
 | `skillsym sync [skill...] [-a agents] [--dry-run]` | Repair drift, optionally only for those skills or agents. Fixes what it can decide alone and asks about the rest. Also registers skill folders you created in the hub (see [Skills you create in the hub](#skills-you-create-in-the-hub)). |
 | `skillsym watch [-a agents] [--report-only] [--interval sec] [--log file]` | Keep running; fix drift, register and link skills you create in the hub's skills folder, and report what only you can decide, once. See [Watch](#watch). |
 | `skillsym update [skill...] [--dry-run]` | Fetch and update GitHub-tracked and git-backed skills in the hub (backs up existing copies, asks before overwriting local edits, and keeps skills removed upstream). In a terminal it shows `Checking N skills…` and each `fetching …` / `fetched …` on stderr; piped output and `--json` are unchanged. |
@@ -234,6 +235,7 @@ registered; rename one of them. A registered skill whose folder you deleted by h
 | `skillsym remove <skill...> -a <agents>` | Unassign a skill from some agents. |
 | `skillsym remove <skill...>` / `rm` | Remove a skill from every agent and from the hub (the hub copy is moved to backups; a linked library is never touched). |
 | `skillsym lib` / `library` | List your libraries. Also `lib open <name>`, `lib unlink <name>` and `lib rm <name>`; see [Your own library](#your-own-library). |
+| `skillsym clean [--dry-run] [-y]` | Clean up after skills and libraries deleted outside skillsym; see [Deleted skills and libraries](#deleted-skills-and-libraries). |
 | `skillsym completion <shell>` | Print the script that turns on Tab: `powershell`, `bash` or `zsh`. |
 | `skillsym config` | Show the config file's location and every agent with its skills folder. |
 | `skillsym config open` | Open `config.json` in `$EDITOR`, or your default app (the starter file is created if missing). Without a terminal, or with `--json`, it only prints the path. |
@@ -259,7 +261,7 @@ Options:
 | `--report-only` | `watch`: change nothing; report what it would repair as `needs you` lines. |
 | `--interval <sec>` | `watch`: full check every `<sec>` seconds (default 600; `0` = only when something changes). |
 | `--log <file>` | `watch`: append its lines to this file in any mode; `--log -` turns the log off. Without a terminal the default is `<hub>/watch.log`. |
-| `-y, --yes` | Never ask. Conflicts are reported and left alone; `remove` and `eject` proceed. |
+| `-y, --yes` | Never ask. Conflicts are reported and left alone; `remove`, `eject` and `clean` proceed (`clean` still leaves links other tools made). |
 | `-g, --global` | User-level skills (the default). |
 | `-p, --project` | Project-level skills: not available yet (see the [Roadmap](#roadmap)). |
 | `--json` | Machine-readable output. |
@@ -279,6 +281,29 @@ error suggests close names and lists the skills you can use.
 
 Exit codes: `0` done, nothing to fix · `1` something needs your attention (drift, a conflict you skipped, a
 skipped skill) · `2` an error. With `--json`, errors are printed as `{"error": {"code", "message"}}`.
+For `clean`: `0` cleaned, nothing to clean, or a dry run · `1` you said no, or an item changed after it was listed ·
+`2` an item failed, or `clean` refused (`HUB_LOOKS_EMPTY`).
+
+## Deleted skills and libraries
+
+Skills and libraries deleted outside skillsym leave their names behind. `skillsym clean` lists each leftover with the
+reason, asks once, saves the skill list under `<hub>/backups/<time>/clean/`, and cleans:
+
+| Leftover | What `clean` does |
+|---|---|
+| Ghost skill: its folder in the hub is gone | Takes it out of the hub and every agent. |
+| Ghost library: its folder is gone | Skills with a snapshot stay as real copies in the hub and agents keep working; the others, named before the question, are removed. The library is forgotten. |
+| Broken link another tool made | Deletes the link only, after a question of its own. `-y` lists such links and leaves them. |
+
+```bash
+skillsym clean --dry-run          # look first
+skillsym clean
+```
+
+`clean` leaves alone whatever it cannot be sure about: anything on a drive, share or mount that is not connected, and a
+library skill whose files exist. If two or more skills are stored in the hub and all of them are gone, it changes
+nothing, because the hub was more likely moved or emptied: restore the folder, or use `skillsym remove`. To get a
+removed skill back, look up its agents and download address in the saved `manifest.json`.
 
 ## Status at a glance
 
@@ -287,12 +312,14 @@ skipped skill) · `2` an error. With `--json`, errors are printed as `{"error": 
 | `synced` | Our link is in place. | — |
 | `covered` | The agent already sees the skill through another agent's folder. | — |
 | `missing` | Assigned, but nothing is there. | Links it (or asks, if it was our link and someone removed it). |
-| `dangling` | Our link points at a hub location that no longer exists: the hub moved, or the skill's own hub folder was deleted outside skillsym (a *ghost*). | Hub moved: re-links it. Ghost: reports it (nothing to link); restore the folder, or run `skillsym remove <skill>`. |
+| `dangling` | Our link points at a hub location that no longer exists: the hub moved, or the skill's own hub folder was deleted outside skillsym (a *ghost*). | Hub moved: re-links it. Ghost: reports it (nothing to link); restore the folder, or follow the advice `status` prints. A `--link` skill whose hub link is gone shows here too: run `add <library> --link`. |
 | `replaced` | Something replaced our link. | Same content: re-links (the copy is backed up). Different: asks — adopt, restore, or fork. |
 | `blocked` | An assigned path holds something skillsym did not create. | Leaves it; use `import`. |
 | `orphaned` | Our link is no longer assigned. | Removes the link. |
 | `duplicate` | Our link duplicates a skill the agent already sees elsewhere. | Removes the link. |
 | `source-missing` | A `--link` skill's library folder is gone. | Asks — drop, or skip and run `add <new path> --link`. |
+| `GHOST` | A skill stored in the hub whose hub folder is gone and that no `dangling` line shows, such as one no agent uses. Filter with `--only dangling`. | Reports it if an agent uses it; restore the folder, or follow the advice `status` prints. |
+| `NOT AVAILABLE` | A skill on a drive, share or mount that is not connected: a `--link` skill, or one whose hub folder is a link to there. Nothing is known to be deleted, so `check` does not fail. Filter with `--only source-missing` (`--link` skills) or `--only dangling` (hub folders). | Reconnect it; nothing to repair. |
 | `unmanaged` | A skill folder skillsym does not manage. | Leaves it; use `import`. |
 
 Look at one status, then act on just those skills:
@@ -351,11 +378,12 @@ replace git. Everything stays on your machine, so keep your library in git and p
 lose it with this computer.
 
 **If the library moves or disappears,** agents cannot read its skills until you act, and `status` shows them as
-`source-missing`:
+`source-missing`, or as not available while only the drive or share is away (reconnect it; nothing else to do):
 
 - Moved: run `skillsym add <new path> --link`. Every skill follows, and agents keep their assignments.
-- Deleted: run `skillsym sync` in a terminal and choose `restore` to put each skill back from its snapshot, or `drop` to
-  unassign it. Edits made since the last `sync` are not in the snapshot.
+- Deleted: run `skillsym clean` to keep its skills as real copies in the hub and forget the library. To put the library
+  itself back instead, run `skillsym sync` in a terminal and choose `restore` for each skill. Either way, edits made
+  since the last `sync` are not in the snapshot.
 
 With `--link`, if you resolve a conflict by adopting an agent's version, or pick an agent's copy during import,
 skillsym writes it **into your library** after backing up the library's version, so you can review it with `git diff`.

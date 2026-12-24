@@ -52,6 +52,12 @@ describe("what Tab offers", () => {
     expect(tab("config", "")).toEqual(["add", "remove", "open"]);
   });
 
+  it("offers clean and its options", () => {
+    expect(tab("cl")).toEqual(["clean"]);
+    expect(tab("clean", "--")).toEqual(["--dry-run", "--yes", "--json", "--help"]);
+    expect(tab("clean", "")).toEqual([]);
+  });
+
   it("offers hub skills to commands that act on them, and what can be imported to import", async () => {
     await withSkills();
     for (const command of ["open", "assign", "remove", "rm", "eject", "sync"]) {

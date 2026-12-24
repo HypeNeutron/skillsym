@@ -1,5 +1,6 @@
 export { SkillsymError, type ErrorCode } from "./errors.js";
 export { isDirectory, isFile } from "./fsutil.js";
+export { folderChecker, type FolderState, type ReachOptions } from "./reach.js";
 export { openHub, resolveHubHome, hubPaths, type Hub, type ResolveHomeOptions } from "./hub.js";
 export {
   MANIFEST_VERSION,
@@ -17,6 +18,7 @@ export { withLock, type LockOptions } from "./lock.js";
 export { hasLibrarySnapshot, refreshLibrarySnapshots } from "./snapshots.js";
 export { findLibrary, listLibraries, removeLibrary, unlinkLibrary, type LibraryInfo, type UnlinkResult, type UnlinkedSkill } from "./libraries.js";
 export { isInGit } from "./library.js";
+export { backupStamp } from "./backup.js";
 export { addSkill, listSkills, listUnregisteredSkills, registerHubSkill, type UnregisteredSkill, replaceHubSkillFromSource, isValidSkillName, expandSkillNames, type SkillInfo, type AddSkillOptions } from "./skills.js";
 export {
   agentDelivery,
@@ -47,6 +49,7 @@ export { hashSkillDir, hasUtf8Bom } from "./hash.js";
 export {
   scanStatus,
   filterStatus,
+  isClean,
   type StatusFilter,
   type StatusReport,
   type StatusEntry,
@@ -194,3 +197,4 @@ export {
   type WatchState,
   type WatchStatus,
 } from "./watch-state.js";
+export { planClean, applyClean, type CleanItem, type CleanPlan, type CleanOptions, type ApplyCleanOptions, type CleanResult } from "./clean.js";

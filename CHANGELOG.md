@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.5.0 — unreleased
+
+### Added
+- **`skillsym clean [--dry-run] [-y]`** removes what skills and libraries deleted outside skillsym left behind: ghost skills, ghost libraries (skills with a snapshot stay as real copies) and, after a separate question, broken links other tools made. It saves the skill list under `backups/<time>/clean/` first, changes nothing on a drive or share that is not connected, and refuses when every skill stored in the hub is gone.
+
+### Changed
+- **`check` can newly fail** (exit 1): when a remembered library folder is gone, even with no skills left in it, and when a skill stored in the hub has lost its hub folder, even if no agent uses it (listed under `GHOST`). Both passed before.
+- **A drive or share that is not connected no longer fails `check`.** Its libraries and skills are shown as not available, with the advice to reconnect it. `status --json` adds `ghosts`, `libraries.unreachableLibraries` and `unreachable` on entries.
+- `status` recommends `skillsym clean` for ghost skills and deleted libraries, instead of `remove` or `sync`.
+
+### Fixed
+- `status` no longer crashes on a library on an offline network share.
+- A `--link` skill whose hub link is missing is no longer reported as a deleted hub folder, and `add <library> --link` now re-creates the link instead of answering "Already linked".
+
 ## 0.4.1 — 2026-12-05
 
 ### Fixed

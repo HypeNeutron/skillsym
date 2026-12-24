@@ -55,9 +55,9 @@ export async function findLibrarySkills(root: string): Promise<LibrarySkill[]> {
  * "add": new to the hub. "repoint" (--link only): a linked skill whose library folder moved; the hub
  * link is pointed at the new place. "adopt" (--link only): the hub holds its own copy with the same
  * content, so the hub folder becomes a link to the library and agents' links keep working.
- * "unchanged" (--link only): already linked from this library. "skip": reported, nothing done.
+ * "unchanged" (--link only): already linked from this library. "relink": linked from it, but the hub's link was gone. "skip": reported, nothing done.
  */
-export type LibraryItemType = "add" | "repoint" | "adopt" | "unchanged" | "skip";
+export type LibraryItemType = "add" | "repoint" | "adopt" | "unchanged" | "relink" | "skip";
 
 export interface LibraryItem {
   name: string;
@@ -135,7 +135,8 @@ export async function planLibraryAdd(hub: Hub, libraryPath: string, options: Lib
     } else if (manifest.skills[s.name] || (await pathExists(path.join(hub.skillsDir, s.name)))) {
       const entry = manifest.skills[s.name];
       if (link && entry?.mode === "source-link" && entry.source && samePath(entry.source, s.path)) {
-        items.push({ name: s.name, path: s.path, type: "unchanged" });
+        const linked = await pathExists(path.join(hub.skillsDir, s.name));
+        items.push({ name: s.name, path: s.path, type: linked ? "unchanged" : "relink" });
         continue;
       } else if (link && entry?.mode === "source-link" && entry.source && !(await isDirectory(entry.source))) {
         items.push({ name: s.name, path: s.path, type: "repoint", reason: `was linked from ${entry.source}, which no longer exists` });
@@ -174,7 +175,8 @@ export async function addLibrary(hub: Hub, libraryPath: string, options: Library
           added.push(
             plan.link ? await linkIntoHub(hub, item.name, item.path, options) : await copyIntoHub(hub, item.name, item.path, options),
           );
-        } else if (item.type === "repoint") added.push(await repoint(hub, item.name, item.path));
+        } else if (item.type === "relink") await createDirLink(item.path, path.join(hub.skillsDir, item.name));
+        else if (item.type === "repoint") added.push(await repoint(hub, item.name, item.path));
         else if (item.type === "adopt") added.push(await adopt(hub, item, stamp, options));
       }
       // A library none of whose skills came through is not in use: there is nothing to remember.

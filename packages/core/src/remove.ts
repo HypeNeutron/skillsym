@@ -67,31 +67,45 @@ export async function removeSkills(hub: Hub, options: RemoveOptions): Promise<Re
   const full = options.agents === undefined;
   const dropIds = full ? undefined : (await resolveAgents(options.agents!, profiles)).map((a) => a.id);
 
-  return withLock(
-    hub.lockPath,
-    async () => {
-      const manifest = await readManifest(hub.manifestPath);
-      const state = await readState(hub.statePath);
-      const names = expandSkillNames(options.skills, Object.keys(manifest.skills));
-      for (const name of names) {
-        if (!manifest.skills[name]) throw new SkillsymError("SKILL_NOT_IN_HUB", `No skill named "${name}" in the hub.`, { skill: name });
-      }
+  return withLock(hub.lockPath, () => removeSkillsLocked(hub, options, dropIds), options.lock);
+}
 
-      const result: RemoveResult = { links: [], removedSkills: [] };
-      const stamp = backupStamp();
-      for (const name of names) {
-        await removeOne(hub, manifest, state, profiles, name, dropIds, options.dryRun ?? false, result, stamp);
-      }
-      if (!options.dryRun) {
-        const affectedProfiles = dropIds ? profiles.filter((p) => dropIds.includes(p.id)) : profiles;
-        await refreshSkillsJsonManifests(hub, affectedProfiles, manifest, state, { forceOverwrite: true });
-        await writeState(hub.statePath, state);
-        await writeManifest(hub.manifestPath, manifest);
-      }
-      return result;
-    },
-    options.lock,
-  );
+/** Changes what `removeSkills` does around the files themselves; `clean` needs both. */
+export interface RemoveHooks {
+  /** Leave the skill's library snapshot: it may be the only copy left. */
+  keepSnapshots?: boolean;
+  /** Bring skills.json deliveries up to date, instead of the usual refresh. */
+  deliver?: (manifest: Manifest, state: State) => Promise<void>;
+}
+
+/** `removeSkills` for a caller that already holds the hub lock. `dropIds` are the resolved agents, if any. */
+export async function removeSkillsLocked(
+  hub: Hub,
+  options: RemoveOptions,
+  dropIds?: string[],
+  hooks: RemoveHooks = {},
+): Promise<RemoveResult> {
+  const profiles = options.profiles ?? builtinAgents();
+  const manifest = await readManifest(hub.manifestPath);
+  const state = await readState(hub.statePath);
+  const names = expandSkillNames(options.skills, Object.keys(manifest.skills));
+  for (const name of names) {
+    if (!manifest.skills[name]) throw new SkillsymError("SKILL_NOT_IN_HUB", `No skill named "${name}" in the hub.`, { skill: name });
+  }
+
+  const result: RemoveResult = { links: [], removedSkills: [] };
+  const stamp = backupStamp();
+  for (const name of names) {
+    await removeOne(hub, manifest, state, profiles, name, dropIds, options.dryRun ?? false, result, stamp, hooks.keepSnapshots);
+  }
+  if (!options.dryRun) {
+    const affectedProfiles = dropIds ? profiles.filter((p) => dropIds.includes(p.id)) : profiles;
+    if (hooks.deliver) await hooks.deliver(manifest, state);
+    else await refreshSkillsJsonManifests(hub, affectedProfiles, manifest, state, { forceOverwrite: true });
+    await writeState(hub.statePath, state);
+    await writeManifest(hub.manifestPath, manifest);
+  }
+  return result;
 }
 
 async function removeOne(
@@ -104,6 +118,7 @@ async function removeOne(
   dryRun: boolean,
   result: RemoveResult,
   stamp: string,
+  keepSnapshot?: boolean,
 ): Promise<void> {
   const entry = manifest.skills[name]!;
   const target = path.join(hub.skillsDir, name);
@@ -162,7 +177,7 @@ async function removeOne(
       } else if (await isDirectory(target)) removed.backup = await moveToBackup(hub, target, "removed", name, stamp);
       forgetLibrarySkill(manifest, name);
       delete manifest.skills[name];
-      await removeLibrarySnapshot(hub, name);
+      if (!keepSnapshot) await removeLibrarySnapshot(hub, name);
     }
     result.removedSkills.push(removed);
   } else if (!dryRun) {
