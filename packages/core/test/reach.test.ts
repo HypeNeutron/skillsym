@@ -119,6 +119,13 @@ describe("folderChecker through links", () => {
     });
   }
 
+  it("a mount base that is itself a link still counts as one", async () => {
+    // Fedora Atomic and others: /mnt -> /var/mnt.
+    const check = folderChecker({ platform: "linux", ...disk({ "/": 1, "/mnt": 1, "/var/mnt": 1 }, {}, { "/mnt": "/var/mnt" }) });
+    expect(await check("/mnt/usb/lib")).toBe("unreachable");
+    expect(await check("/var/mnt/usb/lib")).toBe("unreachable");
+  });
+
   it("a link that cannot be read is unreachable", async () => {
     const readLink = async () => {
       throw fail("EACCES");

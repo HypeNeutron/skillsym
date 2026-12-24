@@ -16,7 +16,7 @@ export interface ReachOptions {
 }
 
 /** Where macOS and Linux mount other disks. An unplugged one can leave its folder behind. */
-const MOUNT_BASES = ["/Volumes", "/media", "/run/media", "/mnt"];
+const MOUNT_BASES = ["/Volumes", "/media", "/run/media", "/mnt", "/var/mnt"];
 
 /**
  * A check for one scan: it remembers what could not be reached, so a dead share (about 1.3 s per
@@ -139,6 +139,7 @@ export function folderChecker(options: ReachOptions = {}): (folder: string) => P
       // Found only by its real path: unsure, so never "gone".
       if (there) return "unreachable";
     }
-    return (await baseIsThere(real)) ? "gone" : "unreachable";
+    // Both: a mount base can itself be a link (/mnt -> /var/mnt), which only the path as written shows.
+    return (await baseIsThere(p)) && (await baseIsThere(real)) ? "gone" : "unreachable";
   };
 }

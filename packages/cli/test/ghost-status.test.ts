@@ -264,3 +264,12 @@ describe("a hub skill whose folder is a link to a drive that is away", () => {
     });
   }
 });
+
+it("status does not crash on an unassigned hub skill that cannot be read", async () => {
+  ok(["add", await makeSkill(path.join(root, "src"), "odd")]);
+  await rmHubSkill("odd");
+  // A link to itself fails with an error other than "not found", as a share that is offline does.
+  await fs.symlink(hubSkill("odd"), hubSkill("odd"), process.platform === "win32" ? "junction" : "dir");
+  expect(ok(["status"]).stdout).toContain("No skills assigned yet");
+  ok(["check"]);
+});

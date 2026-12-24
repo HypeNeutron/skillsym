@@ -541,9 +541,9 @@ ${OPEN_HINT}`);
         if (watchStatus) io.stdout(formatWatchLine(watchStatus));
         io.stdout(formatStatus(view, Boolean(values.all) || only.length > 0, filtered || only.length > 0, hub.skillsDir, report.ghosts));
         // It just said "assign <skill>": show which.
-        // Listing looks through the hub's links, which fails for a share that is offline.
-        if (!report.entries.length && !filtered && !only.length && !report.libraries.missing.some((m) => m.unreachable)) {
-          const inHub = await listSkills(hub);
+        // Listing looks through the hub's links, which fails for a share that is offline: the list is only a help.
+        if (!report.entries.length && !filtered && !only.length) {
+          const inHub = await listSkills(hub).catch(() => []);
           if (inHub.length) io.stdout(skillChoices(inHub));
         }
         if (command === "status") io.stdout(`
