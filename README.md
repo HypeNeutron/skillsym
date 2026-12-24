@@ -373,6 +373,10 @@ skillsym lib rm my-skills         # remove its skills from the hub and every age
 Neither `unlink` nor `rm` changes your library's files. While the library is not connected, `unlink` uses its snapshots.
 `add --link` warns when a library is not in git.
 
+On Windows, `--link` needs the library on a local drive: Windows links cannot lead to a network share, not even through
+a mapped drive. `add --link` stops there and suggests copying instead. Only `-a antigravity` can use a library on a
+mapped drive linked, because it needs no links.
+
 **Snapshots.** The hub keeps the latest copy of each `--link` skill in `library-snapshots`, updated by `add --link` and
 `sync`. It holds one version per skill, as of the last time one of those ran, so it is a safety net and does not
 replace git. Everything stays on your machine, so keep your library in git and push it somewhere if you do not want to

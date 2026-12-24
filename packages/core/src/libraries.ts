@@ -5,7 +5,7 @@ import { builtinAgents, type AgentProfile } from "./agents.js";
 import { SkillsymError } from "./errors.js";
 import type { Hub } from "./hub.js";
 import { isInGit, isInside } from "./library.js";
-import { createDirLink, readLinkTarget, removeDirLink } from "./links.js";
+import { createDirLink, dropDirLink } from "./links.js";
 import { withLock, type LockOptions } from "./lock.js";
 import { readManifest, writeManifest, type Manifest } from "./manifest.js";
 import { folderChecker } from "./reach.js";
@@ -123,8 +123,7 @@ export async function replaceHubLink(hub: Hub, name: string, source: string): Pr
   const dest = path.join(hub.skillsDir, name);
   const staging = path.join(hub.tmpDir, `${name}.${randomBytes(6).toString("hex")}`);
   await fs.cp(source, staging, { recursive: true, errorOnExist: true });
-  const linked = await readLinkTarget(dest);
-  if (linked !== null) await removeDirLink(dest);
+  const linked = await dropDirLink(dest);
   try {
     await fs.rename(staging, dest);
   } catch (err) {

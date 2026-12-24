@@ -5,7 +5,7 @@ import { SkillsymError } from "./errors.js";
 import { pathExists } from "./fsutil.js";
 import type { Hub } from "./hub.js";
 import { forgetLibrarySkill } from "./library.js";
-import { readLinkTarget, removeDirLink } from "./links.js";
+import { dropDirLink, readLinkTarget, removeDirLink } from "./links.js";
 import { withLock, type LockOptions } from "./lock.js";
 import { readManifest, writeManifest, type Manifest } from "./manifest.js";
 import { folderChecker } from "./reach.js";
@@ -174,7 +174,7 @@ async function removeOne(
     if (!dryRun) {
       if (entry.mode === "source-link") {
         // The hub entry is only a link into the user's library: remove the link, never the library.
-        if ((await readLinkTarget(target)) !== null) await removeDirLink(target);
+        await dropDirLink(target);
       } else if ((await folderChecker()(target)) !== "gone") removed.backup = await moveToBackup(hub, target, "removed", name, stamp);
       forgetLibrarySkill(manifest, name);
       delete manifest.skills[name];

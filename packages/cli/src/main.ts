@@ -8,6 +8,7 @@ import { complete, completionScript, COMPLETION_SHELLS } from "./completion.js";
 import { commandHelp } from "./help.js";
 import {
   addSkill,
+  agentDelivery,
   assignSkills,
   ensureConfig,
   isAgentInstalled,
@@ -46,6 +47,7 @@ import {
   hubLocationWarnings,
   cloudSyncProvider,
   folderIsThere,
+  isBeyondLinks,
   isDirectory,
   isFile,
   planLibraryAdd,
@@ -1157,6 +1159,19 @@ async function addFromLibrary(
   dryRun: boolean,
   link: boolean,
 ): Promise<ExitCode> {
+  if (link && (await isBeyondLinks(library))) {
+    const named = agents.length ? await resolveAgents(agents, profiles) : [];
+    // An agent that reads a skills.json is given the folder itself and needs no link. That works for a
+    // mapped drive only: Windows also hides a link to a \\server\share path from the hub that made it.
+    if (library.startsWith("\\\\") || !named.length || named.some((a) => agentDelivery(a) === "link")) {
+      throw new SkillsymError(
+        "LIBRARY_ON_NETWORK",
+        `Nothing was added: ${library} is on a network share, and Windows links cannot lead there. ` +
+          `Copy its skills into the hub instead: skillsym add "${library}"${agents.length ? ` -a ${agents.join(",")}` : ""}`,
+        { path: library },
+      );
+    }
+  }
   const provider = cloudSyncProvider(library, io.env);
   if (provider && !json) {
     io.stderr(
