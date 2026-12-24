@@ -260,6 +260,7 @@ export async function replaceHubSkillFromSource(
   stamp?: string,
 ): Promise<string | undefined> {
   const dest = path.join(hub.skillsDir, name);
+  await folderIsThere(dest); // throws rather than replace a link to a folder that is only away
   await fs.mkdir(hub.skillsDir, { recursive: true });
   await fs.mkdir(hub.tmpDir, { recursive: true });
   const staging = path.join(hub.tmpDir, `${name}.${randomBytes(6).toString("hex")}`);

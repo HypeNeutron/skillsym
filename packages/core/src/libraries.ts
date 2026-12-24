@@ -3,7 +3,6 @@ import { promises as fs } from "node:fs";
 import path from "node:path";
 import { builtinAgents, type AgentProfile } from "./agents.js";
 import { SkillsymError } from "./errors.js";
-import { isDirectory } from "./fsutil.js";
 import type { Hub } from "./hub.js";
 import { isInGit, isInside } from "./library.js";
 import { createDirLink, readLinkTarget, removeDirLink } from "./links.js";
@@ -71,8 +70,10 @@ export async function findLibrary(hub: Hub, nameOrPath: string, cwd: string = pr
 
 export interface UnlinkedSkill {
   skill: string;
-  /** "copied": the hub now holds a real copy. "from-snapshot": the library was gone, so the snapshot was used. "lost": neither exists; left as it was. */
+  /** "copied": the hub now holds a real copy. "from-snapshot": the library was not there, so the snapshot was used. "lost": there was neither; left as it was. */
   outcome: "copied" | "from-snapshot" | "lost";
+  /** The library was not there because its drive or share is not connected: not known to be deleted. */
+  unreachable?: true;
 }
 
 export interface UnlinkResult {
@@ -95,11 +96,13 @@ export async function unlinkLibrary(
   const run = async (): Promise<UnlinkResult> => {
     const manifest = await readManifest(hub.manifestPath);
     const skills: UnlinkedSkill[] = [];
+    const check = folderChecker();
     for (const name of skillsOf(manifest, library.path)) {
       const entry = manifest.skills[name]!;
-      const fromLibrary = await isDirectory(entry.source!);
+      const reach = await check(entry.source!);
+      const fromLibrary = reach === "present";
       const outcome: UnlinkedSkill["outcome"] = fromLibrary ? "copied" : (await hasLibrarySnapshot(hub, name)) ? "from-snapshot" : "lost";
-      skills.push({ skill: name, outcome });
+      skills.push({ skill: name, outcome, ...(reach === "unreachable" ? { unreachable: true as const } : {}) });
       if (options.dryRun || outcome === "lost") continue;
 
       await replaceHubLink(hub, name, fromLibrary ? await fs.realpath(entry.source!) : librarySnapshotDir(hub, name));

@@ -370,7 +370,8 @@ skillsym lib unlink my-skills     # stop using it but keep its skills: agents ke
 skillsym lib rm my-skills         # remove its skills from the hub and every agent; asks first
 ```
 
-Neither `unlink` nor `rm` changes your library's files. `add --link` warns when a library is not in git.
+Neither `unlink` nor `rm` changes your library's files. While the library is not connected, `unlink` uses its snapshots.
+`add --link` warns when a library is not in git.
 
 **Snapshots.** The hub keeps the latest copy of each `--link` skill in `library-snapshots`, updated by `add --link` and
 `sync`. It holds one version per skill, as of the last time one of those ran, so it is a safety net and does not

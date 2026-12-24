@@ -270,7 +270,7 @@ need the full path.
   lib              List them: skills, whether they are there, and whether they are in git
   lib open <name>  Print the folder and open it in your editor or file manager
   lib unlink <name>  Stop using the library but keep its skills: each becomes a real copy in the hub, and agents keep
-                   working. If the library is gone, its snapshot is used
+                   working. If the library is gone or not connected, its snapshot is used
   lib rm <name>    Remove its skills from the hub and every agent, asking first. To keep them, use lib unlink
 
 Neither changes your library's files.

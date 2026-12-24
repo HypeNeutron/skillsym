@@ -11,13 +11,17 @@
 - `status` recommends `skillsym clean` for ghost skills and deleted libraries, instead of `remove` or `sync`; so does `watch` for ghost skills. For a library skill that only lost its hub link, `watch` names `add <library> --link`.
 - **`sync` leaves skills on a drive or share that is not connected alone**: it lists them as `NOT AVAILABLE` and exits 0, and no longer offers to drop them. `watch` does not report them. `sync --json` adds `unreachable`.
 - `add <library> --link` takes a same-named skill over from a library that is not connected only when the content is the same (the library moved); otherwise it skips the skill. It no longer forgets a library that is not connected.
+- **`update`, `import` and `eject` leave skills on a drive or share that is not connected alone.** `update` lists them as `NOT AVAILABLE` (exit 0; `unreachable` in `--json`) and updates the rest, and does not look for another origin while the folder a skill was copied from is away; `import` skips them, and `eject` keeps their links and exits 1 (outcome `unreachable`).
+- `lib unlink` still uses the snapshots when the library is not connected, but says that later edits there are not included instead of calling the library gone. `--json` adds `unreachable`.
 - `list`, `lib` and `open` say "not available" instead of "missing" or "NOT FOUND" for a drive or share that is not connected. `list --json` and `lib --json` add `unreachable`.
 
 ### Fixed
-- `status`, `sync`, `add`, `remove`, `list` and `lib` no longer crash on a library or hub skill on an offline network share.
+- `status`, `sync`, `add`, `remove`, `list`, `lib`, `update`, `import`, `eject` and `assign` no longer crash on a library or hub skill on an offline network share.
 - Commands that update an agent's `skills.json`, such as `remove` and `sync`, no longer drop the skills of a library that is only not connected.
 - `status` lists a hub skill no agent uses whose folder is on a drive or share that is not connected; `status --json` adds `unreachable`.
 - `add <repository>` no longer replaces a hub skill whose folder is on a drive that is not connected, and `remove` of one moves its hub link to backups instead of leaving it behind.
+- `update` no longer replaces a hub skill whose folder is on a drive that is not connected with a fresh copy, and `import` no longer takes an agent's copy for a new skill then.
+- `assign` no longer leaves an unrecorded link behind when the skill cannot be read, and no longer reports a `--link` skill as linked when its library is not there and the agent's `skills.json` cannot take it.
 - A `--link` skill whose hub link is missing is no longer reported as a deleted hub folder, and `add <library> --link` now re-creates the link instead of answering "Already linked".
 
 ## 0.4.1 — 2026-12-05

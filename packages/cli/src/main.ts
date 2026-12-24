@@ -771,7 +771,8 @@ ${OPEN_HINT}`);
       const report = await eject(hub, { dryRun, ...(skills.length ? { skills } : {}), ...(agents.length ? { agents } : {}), profiles });
       if (json) io.stdout(JSON.stringify({ dryRun, ...report }));
       else io.stdout(formatEject(report, dryRun, selected));
-      return report.results.some((r) => r.outcome === "failed") ? 2 : 0;
+      if (report.results.some((r) => r.outcome === "failed")) return 2;
+      return report.results.some((r) => r.outcome === "unreachable") ? 1 : 0;
     }
     case "open": {
       if (rest.length > 1) throw new MissingSkillName("open takes at most one skill name: skillsym open [<skill>] [-a <agent>]");
@@ -1322,6 +1323,7 @@ function formatUpdates(items: UpdateItem[], dryRun: boolean, explicitSkills: boo
   const watched = items.filter((i) => i.status === "upstream-changed");
   const conflicts = items.filter((i) => i.status === "conflict");
   const localOnly = items.filter((i) => i.status === "local-only");
+  const away = items.filter((i) => i.status === "unreachable");
   const width = Math.max(1, ...items.map((i) => i.skill.length));
 
   if (updated.length) {
@@ -1343,6 +1345,7 @@ function formatUpdates(items: UpdateItem[], dryRun: boolean, explicitSkills: boo
   if (missing.length) {
     for (const m of missing) lines.push(`UPSTREAM MISSING  ${m.skill.padEnd(width)}  ${m.reason ?? "missing upstream (hub copy kept)"}`);
   }
+  for (const a of away) lines.push(`NOT AVAILABLE  ${a.skill.padEnd(width)}  ${UNREACHABLE_HINT}`);
   if (conflicts.length) {
     for (const c of conflicts) lines.push(`CONFLICT  ${c.skill.padEnd(width)}  ${c.reason ?? "modified locally and upstream"}`);
   }
@@ -1350,13 +1353,13 @@ function formatUpdates(items: UpdateItem[], dryRun: boolean, explicitSkills: boo
     for (const l of localOnly) lines.push(`local-only  ${l.skill.padEnd(width)}  ${l.reason ?? "not git-tracked"}`);
   }
   if (upToDate.length) {
-    if (!updated.length && !reviewed.length && !watched.length && !missing.length && !conflicts.length && !(explicitSkills && localOnly.length)) {
+    if (!updated.length && !reviewed.length && !watched.length && !missing.length && !away.length && !conflicts.length && !(explicitSkills && localOnly.length)) {
       lines.push(`Everything tracked (${upToDate.length}) is up to date.`);
     } else {
       lines.push(`Up to date: ${upToDate.map((u) => u.skill).join(", ")}`);
     }
   }
-  if (!explicitSkills && localOnly.length && !updated.length && !reviewed.length && !upToDate.length && !watched.length && !missing.length && !conflicts.length) {
+  if (!explicitSkills && localOnly.length && !updated.length && !reviewed.length && !upToDate.length && !watched.length && !missing.length && !away.length && !conflicts.length) {
     lines.push(`Checked ${localOnly.length} skill(s): none are linked to GitHub or a git source.`);
   } else if (!explicitSkills && localOnly.length) {
     lines.push(`${localOnly.length} local skill(s) skipped (not git-tracked).`);
@@ -1742,6 +1745,7 @@ const EJECT_TEXT: Record<EjectOutcome, [string, string]> = {
   "left-in-place": ["would leave (no longer skillsym's link)", "left in place (no longer skillsym's link)"],
   missing: ["would forget (nothing there)", "forgot (nothing there)"],
   "hub-missing": ["cannot copy (skill folder missing from the hub)", "skipped (skill folder missing from the hub)"],
+  unreachable: ["cannot copy (not available)", "skipped (not available)"],
   "kept-shared": ["would keep shared link (another agent still uses it)", "kept shared link (another agent still uses it)"],
   unassigned: ["would unassign (no link of its own)", "unassigned (no link of its own)"],
   failed: ["FAILED", "FAILED"],
@@ -1758,6 +1762,8 @@ function formatEject(report: EjectReport, dryRun: boolean, selected: boolean): s
     lines.push("", "Nothing was changed. Run the same command without --dry-run to do this.");
   } else if (report.results.some((r) => r.outcome === "failed")) {
     lines.push("", "Some links could not be replaced and were left as they are; fix the error above and run `skillsym eject` again.");
+  } else if (report.results.some((r) => r.outcome === "unreachable")) {
+    lines.push("", "The skills marked not available are on a drive or share that is not connected, and are still managed by skillsym.", "Reconnect it and run `skillsym eject` again; keep the hub until then.");
   } else if (selected) {
     lines.push("", "Done. Those agents now hold real copies; everything else is still managed by skillsym.");
   } else {
@@ -1894,11 +1900,12 @@ function formatUnlink(library: LibraryInfo, result: UnlinkResult, dryRun: boolea
   const kept = result.skills.filter((s) => s.outcome !== "lost");
   const lost = result.skills.filter((s) => s.outcome === "lost");
   const lines = [`${dryRun ? "Would keep" : "Kept"} ${kept.length} skill(s) from ${library.name} as real copies in the hub; agents keep working:`];
-  for (const s of kept) lines.push(`  ${s.skill}${s.outcome === "from-snapshot" ? "  (from its latest snapshot; the library is gone)" : ""}`);
+  for (const s of kept) lines.push(`  ${s.skill}${s.outcome === "from-snapshot" ? `  (from its latest snapshot; ${s.unreachable ? "the library is not connected, so later edits there are not included" : "the library is gone"})` : ""}`);
   if (lost.length) {
-    lines.push(`Could not keep ${lost.length}, with no library and no snapshot; left as they are:`);
+    const away = lost.some((s) => s.unreachable);
+    lines.push(`Could not keep ${lost.length}, with ${away ? "the library not connected" : "no library"} and no snapshot; left as they are:`);
     for (const s of lost) lines.push(`  ${s.skill}`);
-    lines.push("Restore the library, or remove them with: skillsym remove <skill>");
+    lines.push(`${away ? "Reconnect its drive or share and run this again" : "Restore the library"}, or remove them with: skillsym remove <skill>`);
   } else if (!dryRun) {
     lines.push(`skillsym no longer uses ${library.path}, and did not change it. Edit these skills in the hub from now on.`);
   }
