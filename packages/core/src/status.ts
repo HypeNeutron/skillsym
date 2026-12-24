@@ -62,7 +62,7 @@ export interface StatusEntry {
   delivery?: DeliveryMode;
   /** For "dangling": the skill's own hub folder is gone, so `sync` cannot re-link it (a "ghost"). */
   hubMissing?: boolean;
-  /** For "source-missing": the drive or share is not there, so nothing is known to be deleted. */
+  /** The drive or share the skill is on is not there, so nothing is known to be deleted. */
   unreachable?: true;
   /** For a skill linked from a library: the folder to give `add --link` again. */
   library?: string;
@@ -162,7 +162,10 @@ export async function scanStatus(hub: Hub, options: ScanOptions = {}): Promise<S
     const sourceMissing = fromLibrary && source !== "present";
     const unreachable = sourceMissing && source === "unreachable" ? ({ unreachable: true } as const) : {};
     if (sourceMissing) libraries.missing.push({ skill: name, source: entry.source ?? "", ...unreachable });
-    if (!fromLibrary && !(await isDirectory(target))) ghosts.push({ name, agents: [...entry.agents] });
+    // The hub folder of a skill stored in the hub can itself be a link to another drive.
+    const stored = fromLibrary ? "present" : await check(target);
+    if (stored === "gone") ghosts.push({ name, agents: [...entry.agents] });
+    const away = stored === "unreachable";
     let library: Pick<StatusEntry, "library" | "hubLinkMissing"> = {};
     if (fromLibrary && !sourceMissing) {
       const folder = manifest.libraries?.find((l) => isInside(l, entry.source!)) ?? entry.source!;
@@ -193,12 +196,13 @@ export async function scanStatus(hub: Hub, options: ScanOptions = {}): Promise<S
         });
         continue;
       }
-      const entry = await classify(name, ids, linkPath, target, owned);
+      const entry = await classify(name, ids, linkPath, target, owned, away);
       if (entry.status === "synced") synced.push(group.dir);
-      entries.push(entry.status === "dangling" || entry.status === "missing" ? { ...entry, ...library } : entry);
+      const broken = entry.status === "dangling" || entry.status === "missing";
+      entries.push(broken ? { ...entry, ...library, ...(away ? { unreachable: true as const } : {}) } : entry);
     }
     // Reading through the hub link into a share that is offline would fail.
-    if (!sourceMissing && (await hasBom(path.join(target, "SKILL.md")))) {
+    if (!sourceMissing && !away && (await hasBom(path.join(target, "SKILL.md")))) {
       warnings.push({
         code: "SKILL_MD_BOM",
         message: `SKILL.md of "${name}" starts with a UTF-8 BOM; Codex will not load it. Re-save it as UTF-8 without BOM.`,
@@ -253,6 +257,8 @@ async function classify(
   linkPath: string,
   target: string,
   owned: StateLink | undefined,
+  /** The hub folder cannot be reached: do not read through it. */
+  away: boolean,
 ): Promise<StatusEntry> {
   const base = { skill, agents, path: linkPath, owned: Boolean(owned) };
   let stat;
@@ -265,7 +271,7 @@ async function classify(
 
   if (stat.isSymbolicLink()) {
     const linkTarget = (await readLinkTarget(linkPath))!;
-    const targetExists = await isDirectory(linkTarget);
+    const targetExists = !(away && samePath(linkTarget, target)) && (await isDirectory(linkTarget));
     if (samePath(linkTarget, target)) {
       return targetExists ? { ...base, status: "synced", linkTarget } : { ...base, status: "dangling", linkTarget, hubMissing: true };
     }
@@ -274,13 +280,13 @@ async function classify(
       return { ...base, status: "dangling", linkTarget };
     }
     if (owned) {
-      return { ...base, status: "replaced", linkTarget, sameContent: targetExists && (await sameContent(linkTarget, target)) };
+      return { ...base, status: "replaced", linkTarget, sameContent: targetExists && !away && (await sameContent(linkTarget, target)) };
     }
     return { ...base, status: "blocked", linkTarget };
   }
 
   if (!owned) return { ...base, status: "blocked" };
-  const same = stat.isDirectory() && (await sameContent(linkPath, target));
+  const same = !away && stat.isDirectory() && (await sameContent(linkPath, target));
   return { ...base, status: "replaced", sameContent: same };
 }
 
@@ -479,8 +485,9 @@ async function scanSkillsJsonAgents(
         });
         continue;
       }
-      if (manifest.skills[name]!.mode !== "source-link" && !(await isDirectory(path.join(hub.skillsDir, name)))) {
-        // Registered, but its hub folder was deleted outside skillsym: nothing left to deliver.
+      const stored = manifest.skills[name]!.mode === "source-link" ? "present" : await check(path.join(hub.skillsDir, name));
+      if (stored !== "present") {
+        // Registered, but its hub folder is deleted or out of reach: nothing to deliver.
         entries.push({
           skill: name,
           agents: [agent.id],
@@ -489,6 +496,7 @@ async function scanSkillsJsonAgents(
           owned: Boolean(owned?.skills.includes(name)),
           delivery: "skills-json",
           hubMissing: true,
+          ...(stored === "unreachable" ? { unreachable: true as const } : {}),
         });
         continue;
       }

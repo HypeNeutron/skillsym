@@ -243,3 +243,24 @@ describe("a library skill whose hub link is missing", () => {
     expect(await fs.readFile(path.join(hubSkill("coding"), "mine.txt"), "utf8")).toBe("keep");
   });
 });
+
+describe("a hub skill whose folder is a link to a drive that is away", () => {
+  for (const agent of ["claude", "antigravity"]) {
+    it(`is not a ghost, and reads as not available (${agent})`, async () => {
+      await addSkill("moved", agent);
+      await rmHubSkill("moved");
+      await fs.symlink(path.join(absentDrive(), "moved"), hubSkill("moved"), process.platform === "win32" ? "junction" : "dir");
+
+      for (const args of [["check"], ["check", "moved"], ["check", "-a", agent], ["status"]]) {
+        const out = ok(args).stdout;
+        expect(out, args.join(" ")).toContain("NOT AVAILABLE (1)");
+        expect(out).toContain("reconnect");
+        expect(out).not.toContain("skillsym clean");
+        expect(out).not.toContain("GHOST");
+      }
+      const report = json(["check"]);
+      expect(report).toMatchObject({ clean: true, ghosts: [] });
+      expect(report.entries).toMatchObject([{ skill: "moved", unreachable: true }]);
+    });
+  }
+});

@@ -1,6 +1,7 @@
 import { promises as fs } from "node:fs";
 import path from "node:path";
 import { isMissing } from "./fsutil.js";
+import { readLinkTarget } from "./links.js";
 
 /** "gone": deleted. "unreachable": its drive, share or mount is not there, or the check itself failed. */
 export type FolderState = "present" | "gone" | "unreachable";
@@ -10,6 +11,8 @@ export interface ReachOptions {
   platform?: NodeJS.Platform;
   /** Replaced by tests to fake devices and error codes. */
   stat?: (p: string) => Promise<{ isDirectory(): boolean; dev: number }>;
+  /** The target of the link at `p`, or null if it is not one; replaced by tests like `stat`. */
+  readLink?: (p: string) => Promise<string | null>;
 }
 
 /** Where macOS and Linux mount other disks. An unplugged one can leave its folder behind. */
@@ -22,6 +25,7 @@ const MOUNT_BASES = ["/Volumes", "/media", "/run/media", "/mnt"];
 export function folderChecker(options: ReachOptions = {}): (folder: string) => Promise<FolderState> {
   const platform = options.platform ?? process.platform;
   const stat = options.stat ?? ((p: string) => fs.stat(p));
+  const readLink = options.readLink ?? readLinkTarget;
   const paths = platform === "win32" ? path.win32 : path.posix;
   const dead: string[] = [];
 
@@ -50,6 +54,36 @@ export function folderChecker(options: ReachOptions = {}): (folder: string) => P
     }
   }
 
+  /** `p` with every link in it replaced by where it points, or null when that cannot be worked out. */
+  async function follow(p: string): Promise<string | null> {
+    let done = paths.parse(p).root;
+    const rest = p.slice(done.length).split(paths.sep).filter(Boolean);
+    for (let hops = 0; rest.length; ) {
+      const next = paths.join(done, rest.shift()!);
+      let target: string | null;
+      try {
+        target = await readLink(next);
+      } catch {
+        return null;
+      }
+      // A volume mount point has no path to follow: pass through it while it works.
+      if (target !== null && /Volume\{/i.test(target)) {
+        if (!(await tryStat(next))) return null;
+        target = null;
+      }
+      if (target === null) {
+        done = next;
+        continue;
+      }
+      if (++hops > 40) return null; // a loop
+      // `done` holds no links, so a relative target counts from the link's real folder.
+      const to = paths.resolve(done, target);
+      done = paths.parse(to).root;
+      rest.unshift(...to.slice(done.length).split(paths.sep).filter(Boolean));
+    }
+    return done;
+  }
+
   /** Whether "not found" can be believed: what the path is on has to be there. */
   async function baseIsThere(p: string): Promise<boolean> {
     if (platform === "win32") {
@@ -68,14 +102,16 @@ export function folderChecker(options: ReachOptions = {}): (folder: string) => P
         // Still on the disk that holds the mount folders: nothing is mounted there.
         return (await stat(dir)).dev !== mounts.dev;
       } catch (err) {
-        if (!isMissing(err)) return false;
+        if (!isMissing(err) || dir === paths.dirname(dir)) return false;
       }
     }
   }
 
-  return async (folder) => {
-    const p = paths.normalize(folder);
-    if (dead.some((d) => within(d, p))) return "unreachable";
+  const isDead = (p: string) => dead.some((d) => within(d, p));
+
+  /** "present" or "unreachable" as `stat` sees it; undefined when there is no folder at `p`. */
+  async function look(p: string): Promise<FolderState | undefined> {
+    if (isDead(p)) return "unreachable";
     try {
       if ((await stat(p)).isDirectory()) return "present";
     } catch (err) {
@@ -84,6 +120,21 @@ export function folderChecker(options: ReachOptions = {}): (folder: string) => P
         return "unreachable";
       }
     }
-    return (await baseIsThere(p)) ? "gone" : "unreachable";
+    return undefined;
+  }
+
+  return async (folder) => {
+    const p = paths.normalize(folder);
+    const seen = await look(p);
+    if (seen) return seen;
+    // "Not found" says nothing about a link to elsewhere: judge where the path really leads.
+    const real = await follow(p);
+    if (real === null) return "unreachable";
+    if (real !== p) {
+      const there = await look(real);
+      // Found only by its real path: unsure, so never "gone".
+      if (there) return "unreachable";
+    }
+    return (await baseIsThere(real)) ? "gone" : "unreachable";
   };
 }
