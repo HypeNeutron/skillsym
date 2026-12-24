@@ -480,6 +480,67 @@ describe("order and recovery", () => {
   });
 });
 
+describe("a change after the re-check, right before cleaning", () => {
+  /** The backup is written after the plan is checked again and before the first item is cleaned. */
+  function duringBackup(change: () => Promise<unknown>) {
+    const real = fs.copyFile;
+    vi.spyOn(fs, "copyFile").mockImplementationOnce(async (...args) => {
+      await change();
+      return real(...args);
+    });
+  }
+
+  it("skips a foreign link that was pointed elsewhere", async () => {
+    const link = await foreignLink("theirs");
+    const items = (await plan()).items;
+    const target = await makeSkill(path.join(root, "else"), "theirs");
+    duringBackup(async () => {
+      await fs.unlink(link).catch(() => fs.rmdir(link));
+      await createDirLink(target, link);
+    });
+    expect(outcomes(await apply(items))).toEqual(["skipped"]);
+    expect(await readLinkTarget(link)).toBe(target);
+  });
+
+  it("skips a ghost skill whose folder came back", async () => {
+    await stored("ghost");
+    await loseFolder("ghost");
+    const items = (await plan()).items;
+    duringBackup(() => makeSkill(hub.skillsDir, "ghost"));
+    expect(outcomes(await apply(items))).toEqual(["skipped"]);
+    expect(await names()).toEqual(["ghost"]);
+    expect(await fs.readFile(path.join(agentLink("ghost"), "SKILL.md"), "utf8")).toContain("name: ghost");
+  });
+
+  it("skips a library whose folder came back", async () => {
+    const lib = await emptyLibrary();
+    const items = (await plan()).items;
+    duringBackup(() => fs.mkdir(lib));
+    expect(outcomes(await apply(items))).toEqual(["skipped"]);
+    expect(await libraries()).toEqual([lib]);
+  });
+
+  it("does not remove a skill that has a snapshot after all", async () => {
+    const lib = await library("my-skills", ["lost"], ["lost"]);
+    await removeDir(lib);
+    const items = (await plan()).items;
+    duringBackup(() => makeSkill(path.dirname(snapshot("lost")), "lost"));
+    expect(outcomes(await apply(items))).toEqual(["skipped"]);
+    expect(await names()).toEqual(["lost"]);
+  });
+
+  it("does not forget a lost skill that has a real folder in the hub", async () => {
+    const lib = await library("my-skills", ["lost"], ["lost"]);
+    await removeDir(lib);
+    const dest = path.join(hub.skillsDir, "lost");
+    await fs.unlink(dest).catch(() => fs.rmdir(dest));
+    await makeSkill(hub.skillsDir, "lost", { "mine.md": "new work\n" });
+    expect(outcomes(await apply((await plan()).items))).toEqual(["failed"]);
+    expect(await names()).toEqual(["lost"]);
+    expect(await fs.readFile(path.join(dest, "mine.md"), "utf8")).toBe("new work\n");
+  });
+});
+
 describe("status and foreign links", () => {
   it("does not crash on a foreign link into an offline share", async () => {
     const share = path.join(root, "share");
