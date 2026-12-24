@@ -238,6 +238,42 @@ describe("the other commands, with a library on a drive that is not there", () =
       expect(r.stderr).not.toContain("skillsym remove");
     }
   });
+
+  it("update says not available, and exits 0", async () => {
+    await unplug("claude");
+    for (const args of [["update"], ["update", "--dry-run"], ["update", "coding"]]) {
+      const out = ok(args).stdout;
+      expect(out, args.join(" ")).toContain("NOT AVAILABLE  coding");
+      expect(out).toContain("reconnect");
+      expect(out).not.toMatch(/Everything tracked|none are linked/);
+    }
+  });
+
+  it("eject does not say it is done, or that the hub can be deleted", async () => {
+    await unplug("claude");
+    for (const args of [["eject", "-y"], ["eject", "coding", "-y"]]) {
+      const r = run(args);
+      expect(r.code, args.join(" ")).toBe(1);
+      expect(r.stdout).toContain("not available");
+      expect(r.stdout).toContain("Reconnect");
+      expect(r.stdout).not.toMatch(/Done|delete it|missing/);
+    }
+  });
+
+  it("lib unlink does not say the library is gone", async () => {
+    await unplug("claude");
+    const snapshot = path.join(home, "library-snapshots", "coding");
+    await fs.rename(snapshot, `${snapshot}-aside`);
+    const lost = run(["lib", "unlink", "my-lib"]);
+    expect(lost.code).toBe(1);
+    expect(lost.stdout).toContain("Reconnect");
+    expect(lost.stdout).not.toMatch(/no library|Restore the library/);
+
+    await fs.rename(`${snapshot}-aside`, snapshot);
+    const kept = ok(["lib", "unlink", "my-lib"]).stdout;
+    expect(kept).toContain("not connected");
+    expect(kept).not.toContain("gone");
+  });
 });
 
 describe("a library skill whose hub link is missing", () => {

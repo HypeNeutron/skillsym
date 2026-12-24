@@ -8,6 +8,7 @@ import type { Hub } from "./hub.js";
 import { isInside } from "./library.js";
 import { withLock, type LockOptions } from "./lock.js";
 import { readManifest, writeManifest, type ManifestSkill, type RemoteSkillInfo } from "./manifest.js";
+import { folderChecker, notConnected } from "./reach.js";
 import {
   discoverSkillOrigin,
   discoverSkillUpstreams,
@@ -26,7 +27,15 @@ import { expandSkillNames, replaceHubSkillFromSource } from "./skills.js";
 import { refreshSkillsJsonManifests } from "./skills-json.js";
 import { refreshLibrarySnapshots } from "./snapshots.js";
 
-export type UpdateItemStatus = "up-to-date" | "updated" | "conflict" | "upstream-missing" | "upstream-changed" | "local-only";
+export type UpdateItemStatus =
+  | "up-to-date"
+  | "updated"
+  | "conflict"
+  | "upstream-missing"
+  | "upstream-changed"
+  | "local-only"
+  /** The skill's folder is on a drive or share that is not connected; nothing was checked or changed. */
+  | "unreachable";
 
 export interface UpstreamChange {
   url: string;
@@ -161,18 +170,31 @@ async function evaluateUpdates(hub: Hub, options: UpdateOptions, dryRun: boolean
   const effectiveRemotes = new Map<string, { remote: RemoteSkillInfo; backfilled: boolean }>();
   const effectiveUpstreams = new Map<string, { list: RemoteSkillInfo[]; backfilled: boolean }>();
   const localGitByName = new Map<string, Awaited<ReturnType<typeof inspectLocalGitSource>>>();
+  const check = folderChecker();
+  const notChecked = new Map<string, UpdateItem>();
 
   for (const name of names) {
     const e = manifest.skills[name]!;
-    if (e.remote) {
-      effectiveRemotes.set(name, { remote: e.remote, backfilled: false });
-      continue;
-    }
-    if (e.upstreams?.length) {
+    // Watched upstreams are only reported on, which does not need the skill's own folder.
+    if (!e.remote && e.upstreams?.length) {
       effectiveUpstreams.set(name, { list: e.upstreams, backfilled: false });
       continue;
     }
     const hubSkillDir = path.join(hub.skillsDir, name);
+    const folder = e.mode === "source-link" && e.source ? e.source : hubSkillDir;
+    if ((await check(folder)) === "unreachable") {
+      notChecked.set(name, { skill: name, status: "unreachable", reason: notConnected(folder) });
+      continue;
+    }
+    if (e.remote) {
+      effectiveRemotes.set(name, { remote: e.remote, backfilled: false });
+      continue;
+    }
+    // A copy whose source is away: where it comes from cannot be known now, so do not guess and record another origin.
+    if (e.source && (await check(e.source)) === "unreachable") {
+      notChecked.set(name, { skill: name, status: "local-only", source: e.source, reason: notConnected(e.source) });
+      continue;
+    }
     const localGit = e.source ? await inspectLocalGitSource(e.source, git) : null;
     if (localGit && !isInside(hub.remotesDir, e.source!)) {
       localGitByName.set(name, localGit);
@@ -252,6 +274,11 @@ async function evaluateUpdates(hub: Hub, options: UpdateOptions, dryRun: boolean
   for (const name of names) {
     const entry = manifest.skills[name]!;
     const hubSkillDir = path.join(hub.skillsDir, name);
+    const skipped = notChecked.get(name);
+    if (skipped) {
+      results.push({ item: skipped });
+      continue;
+    }
     const watched = effectiveUpstreams.get(name);
     if (watched) {
       const changes: UpstreamChange[] = [];

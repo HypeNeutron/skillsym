@@ -9,6 +9,7 @@ import { assignInManifest, placeInHub, planImport, replaceWithLinks, type Import
 import { replaceHubVersion } from "./hub-version.js";
 import { withLock } from "./lock.js";
 import { readManifest } from "./manifest.js";
+import { folderIsThere } from "./reach.js";
 import { isValidSkillName } from "./skills.js";
 import { samePath } from "./state.js";
 
@@ -83,7 +84,7 @@ export async function importVersions(hub: Hub, item: ImportItem): Promise<Import
   const versions: ImportVersion[] = [];
   const hubDir = path.join(hub.skillsDir, item.name);
   const manifest = await readManifest(hub.manifestPath);
-  if (manifest.skills[item.name] && (await isDirectory(hubDir))) {
+  if (manifest.skills[item.name] && (await folderIsThere(hubDir))) {
     versions.push({ label: "hub", path: hubDir, hash: await hashSkillDir(hubDir), agents: [] });
   }
   for (const s of item.sources) {
@@ -110,7 +111,7 @@ export async function resolveImportConflicts(hub: Hub, decisions: ImportDecision
         results.push(result);
         const item = plan.items.find((i) => i.name === d.name && i.type === "conflict");
         try {
-          if (!item) throw new Error("no import conflict for this skill any more");
+          if (!item) throw new Error(plan.items.find((i) => i.name === d.name)?.reason ?? "no import conflict for this skill any more");
           if (d.choice === "skip") continue;
           const versions = await importVersions(hub, item);
           if (d.choice === "primary") await choosePrimary(hub, profiles, item, versions, d, result);
@@ -320,7 +321,7 @@ export async function continueImport(hub: Hub, options: ImportOptions = {}): Pro
 
       const result: ImportDecisionResult = { name: pending.skill, choice: "merge", ok: true, backups: [], linked: [] };
       const hubDir = path.join(hub.skillsDir, pending.skill);
-      if (pending.inHub && (await isDirectory(hubDir))) {
+      if (pending.inHub && (await folderIsThere(hubDir))) {
         const replaced = await replaceHubVersion(hub, pending.skill, pending.mergeDir);
         result.backups.push(...replaced.backups);
         if (replaced.library) result.library = replaced.library;

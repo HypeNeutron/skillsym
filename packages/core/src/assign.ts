@@ -10,6 +10,7 @@ import { expandSkillNames, listUnregisteredSkills, registerHubSkillLocked } from
 import { applySkillsJsonDelivery, findStateManifest, hasInheritsRef, readGeneratedFile, readTargetSkillsJson } from "./skills-json.js";
 import { withLock, type LockOptions } from "./lock.js";
 import { readManifest, writeManifest } from "./manifest.js";
+import { folderChecker, folderIsThere, notConnected } from "./reach.js";
 import { readState, samePath, writeState } from "./state.js";
 
 export type LinkOutcome =
@@ -78,6 +79,7 @@ export async function assignSkills(hub: Hub, options: AssignOptions): Promise<As
       }
 
       const results: AgentLinkResult[] = [];
+      const check = folderChecker();
       const requested = agents.map((a) => a.id);
       const jsonAgents = agents.filter((a) => agentDelivery(a) === "skills-json");
 
@@ -143,9 +145,11 @@ export async function assignSkills(hub: Hub, options: AssignOptions): Promise<As
             continue;
           } else {
             try {
+              // Read the skill before linking it, so a failure leaves no link behind.
+              await folderIsThere(target, check);
+              hash ??= await hashSkillDir(target);
               await fs.mkdir(group.dir, { recursive: true });
               const kind = await createDirLink(target, linkPath);
-              hash ??= await hashSkillDir(target);
               state.links = state.links.filter((l) => !samePath(l.path, linkPath));
               state.links.push({ path: linkPath, target, skill: name, kind, hash, createdAt: new Date().toISOString() });
               healthy.push(group.dir);
@@ -183,6 +187,15 @@ export async function assignSkills(hub: Hub, options: AssignOptions): Promise<As
         const already = preDelivered.get(agent.id)!;
         for (const name of skillNames) {
           const wasAssigned = previousAgents.get(name)!.includes(agent.id);
+          if (!applied.includedSkills.includes(name)) {
+            // A library's skill whose folder is not there: skills.json did not take it.
+            const entry = manifest.skills[name]!;
+            entry.agents = previousAgents.get(name)!;
+            const source = entry.source ?? path.join(hub.skillsDir, name);
+            const reason = (await check(source)) === "unreachable" ? notConnected(source) : `the library folder is gone: ${source}`;
+            results.push({ skill: name, agents: [agent.id], path: applied.skillsJsonPath, outcome: "failed", reason });
+            continue;
+          }
           results.push({
             skill: name,
             agents: [agent.id],

@@ -10,6 +10,7 @@ import type { Hub } from "./hub.js";
 import { createDirLink, readLinkTarget } from "./links.js";
 import { withLock, type LockOptions } from "./lock.js";
 import { readManifest, writeManifest } from "./manifest.js";
+import { folderChecker, notConnected } from "./reach.js";
 import { discoverSkillOrigin, discoverSkillUpstreams, type GitRunner } from "./remote.js";
 import { expandSkillNames, isValidSkillName } from "./skills.js";
 import { applySkillsJsonDelivery } from "./skills-json.js";
@@ -134,14 +135,21 @@ export async function planImport(hub: Hub, options: ImportOptions = {}): Promise
     byName.set(u.name, [...(byName.get(u.name) ?? []), source]);
   }
 
+  const check = folderChecker();
   for (const [name, sources] of [...byName].sort(([a], [b]) => a.localeCompare(b))) {
     if (!isValidSkillName(name)) {
       items.push({ name, type: "skip", sources, reason: `"${name}" is not a valid skill name; rename the folder first` });
       continue;
     }
     const hashes = new Set(sources.map((s) => s.hash));
-    const inHub = Boolean(manifest.skills[name]) && (await isDirectory(path.join(hub.skillsDir, name)));
-    if (inHub) hashes.add(await hashSkillDir(path.join(hub.skillsDir, name)));
+    const hubDir = path.join(hub.skillsDir, name);
+    const stored = manifest.skills[name] ? await check(hubDir) : "gone";
+    if (stored === "unreachable") {
+      items.push({ name, type: "skip", sources, reason: notConnected(hubDir) });
+      continue;
+    }
+    const inHub = stored === "present";
+    if (inHub) hashes.add(await hashSkillDir(hubDir));
     if (hashes.size > 1) {
       items.push({
         name,

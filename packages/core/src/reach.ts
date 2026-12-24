@@ -16,12 +16,12 @@ export interface ReachOptions {
   readLink?: (p: string) => Promise<string | null>;
 }
 
+export const notConnected = (folder: string) => `Not available: ${folder} (its drive or share is not connected; reconnect it)`;
+
 /** Whether `folder` is there, for a command that needs it; throws when its drive or share is away. */
-export async function folderIsThere(folder: string): Promise<boolean> {
-  const state = await folderChecker()(folder);
-  if (state === "unreachable") {
-    throw new SkillsymError("FOLDER_NOT_AVAILABLE", `Not available: ${folder} (its drive or share is not connected; reconnect it)`, { path: folder });
-  }
+export async function folderIsThere(folder: string, check = folderChecker()): Promise<boolean> {
+  const state = await check(folder);
+  if (state === "unreachable") throw new SkillsymError("FOLDER_NOT_AVAILABLE", notConnected(folder), { path: folder });
   return state === "present";
 }
 
