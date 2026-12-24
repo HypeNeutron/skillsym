@@ -196,3 +196,4 @@ export {
   type WatchState,
   type WatchStatus,
 } from "./watch-state.js";
+export { planClean, applyClean, CleanRefusedError, type CleanItem, type CleanPlan, type CleanOptions, type ApplyCleanOptions, type CleanResult } from "./clean.js";

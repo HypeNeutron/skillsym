@@ -8,8 +8,8 @@ import { hashSkillDir, hasUtf8Bom } from "./hash.js";
 import type { Hub } from "./hub.js";
 import { readLinkTarget } from "./links.js";
 import { findLibrarySkills, isInGit, isInside } from "./library.js";
-import { readManifest, type Manifest } from "./manifest.js";
-import { folderChecker, type ReachOptions } from "./reach.js";
+import { readManifest, type Manifest, type ManifestSkill } from "./manifest.js";
+import { folderChecker, type FolderState, type ReachOptions } from "./reach.js";
 import {
   computeSkillsJsonEntries,
   findStateManifest,
@@ -162,8 +162,7 @@ export async function scanStatus(hub: Hub, options: ScanOptions = {}): Promise<S
     const sourceMissing = fromLibrary && source !== "present";
     const unreachable = sourceMissing && source === "unreachable" ? ({ unreachable: true } as const) : {};
     if (sourceMissing) libraries.missing.push({ skill: name, source: entry.source ?? "", ...unreachable });
-    // The hub folder of a skill stored in the hub can itself be a link to another drive.
-    const stored = fromLibrary ? "present" : await check(target);
+    const stored = await storedState(hub, name, entry, check);
     if (stored === "gone") ghosts.push({ name, agents: [...entry.agents] });
     const away = stored === "unreachable";
     let library: Pick<StatusEntry, "library" | "hubLinkMissing"> = {};
@@ -249,6 +248,22 @@ export async function scanStatus(hub: Hub, options: ScanOptions = {}): Promise<S
   const unregistered = await listUnregisteredSkills(hub, manifest);
   const clean = isClean({ entries, unregistered, ghosts }, libraries);
   return { entries, unmanaged, unregistered, libraries, warnings, ghosts, clean };
+}
+
+/**
+ * The hub folder of a skill stored in the hub; "gone" makes it a ghost. It can itself be a link to
+ * another drive. A library's skill is never a ghost skill.
+ */
+export async function storedState(hub: Hub, name: string, entry: ManifestSkill, check: ReturnType<typeof folderChecker>): Promise<FolderState> {
+  return entry.mode === "source-link" ? "present" : check(path.join(hub.skillsDir, name));
+}
+
+/** Every folder agents read skills from, and which names in it are not skills to look at. */
+export function agentFolders(profiles: AgentProfile[]): { dir: string; agents: AgentProfile[]; skips: (name: string) => boolean }[] {
+  return [...groupBySkillsDir(profiles), ...extraReadDirs(profiles)].map(({ dir, agents }) => {
+    const reserved = new Set(agents.flatMap((a) => a.reserved ?? []));
+    return { dir, agents, skips: (name: string) => name.startsWith(".") || reserved.has(name) };
+  });
 }
 
 async function classify(
@@ -341,7 +356,7 @@ export async function filterStatus(
 
 async function findUnmanaged(profiles: AgentProfile[], known: string[]): Promise<UnmanagedEntry[]> {
   const found: UnmanagedEntry[] = [];
-  for (const group of [...groupBySkillsDir(profiles), ...extraReadDirs(profiles)]) {
+  for (const group of agentFolders(profiles)) {
     let names: string[];
     try {
       names = await fs.readdir(group.dir);
@@ -349,12 +364,16 @@ async function findUnmanaged(profiles: AgentProfile[], known: string[]): Promise
       if ((err as NodeJS.ErrnoException).code === "ENOENT") continue;
       throw err;
     }
-    const reserved = new Set(group.agents.flatMap((a) => a.reserved ?? []));
     for (const name of names.sort()) {
-      if (name.startsWith(".") || reserved.has(name)) continue;
+      if (group.skips(name)) continue;
       const p = path.join(group.dir, name);
       if (known.some((k) => samePath(k, p))) continue;
-      if (!(await isFile(path.join(p, "SKILL.md")))) continue;
+      const isSkill = await isFile(path.join(p, "SKILL.md")).catch(async (err) => {
+        // A link into a share that is offline: nothing to import, and no reason to fail.
+        if ((await readLinkTarget(p)) !== null) return false;
+        throw err;
+      });
+      if (!isSkill) continue;
       found.push({ name, path: p, agents: group.agents.map((a) => a.id), isLink: (await readLinkTarget(p)) !== null });
     }
   }

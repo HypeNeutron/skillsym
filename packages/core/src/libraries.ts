@@ -24,7 +24,7 @@ export interface LibraryInfo {
   git: boolean;
 }
 
-function skillsOf(manifest: Manifest, library: string): string[] {
+export function skillsOf(manifest: Manifest, library: string): string[] {
   return Object.keys(manifest.skills)
     .filter((name) => {
       const entry = manifest.skills[name]!;
@@ -90,32 +90,37 @@ export async function unlinkLibrary(
       skills.push({ skill: name, outcome });
       if (options.dryRun || outcome === "lost") continue;
 
-      const source = fromLibrary ? await fs.realpath(entry.source!) : librarySnapshotDir(hub, name);
-      const dest = path.join(hub.skillsDir, name);
-      const staging = path.join(hub.tmpDir, `${name}.${randomBytes(6).toString("hex")}`);
-      await fs.cp(source, staging, { recursive: true, errorOnExist: true });
-      const linked = await readLinkTarget(dest);
-      if (linked !== null) await removeDirLink(dest);
-      try {
-        await fs.rename(staging, dest);
-      } catch (err) {
-        await fs.rm(staging, { recursive: true, force: true });
-        if (linked !== null) await createDirLink(linked, dest);
-        throw err;
-      }
+      await replaceHubLink(hub, name, fromLibrary ? await fs.realpath(entry.source!) : librarySnapshotDir(hub, name));
       entry.mode = "link";
       await writeManifest(hub.manifestPath, manifest);
       await removeLibrarySnapshot(hub, name);
     }
     const forgotten = skills.every((s) => s.outcome !== "lost");
-    if (forgotten && !options.dryRun) await forget(hub, manifest, library.path);
+    if (forgotten && !options.dryRun) await forgetLibraryLocked(hub, manifest, library.path);
     if (!options.dryRun) await refreshSkillsJsonManifests(hub, profiles, manifest);
     return { library: library.path, skills, forgotten };
   };
   return options.dryRun ? run() : withLock(hub.lockPath, run, options.lock);
 }
 
-async function forget(hub: Hub, manifest: Manifest, library: string): Promise<void> {
+/** Put a real copy of `source` where the hub's link to a library skill is. The caller holds the hub lock. */
+export async function replaceHubLink(hub: Hub, name: string, source: string): Promise<void> {
+  const dest = path.join(hub.skillsDir, name);
+  const staging = path.join(hub.tmpDir, `${name}.${randomBytes(6).toString("hex")}`);
+  await fs.cp(source, staging, { recursive: true, errorOnExist: true });
+  const linked = await readLinkTarget(dest);
+  if (linked !== null) await removeDirLink(dest);
+  try {
+    await fs.rename(staging, dest);
+  } catch (err) {
+    await fs.rm(staging, { recursive: true, force: true });
+    if (linked !== null) await createDirLink(linked, dest);
+    throw err;
+  }
+}
+
+/** Stop watching a library. The caller holds the hub lock. */
+export async function forgetLibraryLocked(hub: Hub, manifest: Manifest, library: string): Promise<void> {
   manifest.libraries = (manifest.libraries ?? []).filter((l) => !samePath(l, library));
   manifest.skippedLibrarySkills = (manifest.skippedLibrarySkills ?? []).filter((s) => !isInside(library, s));
   await writeManifest(hub.manifestPath, manifest);
@@ -130,7 +135,7 @@ export async function removeLibrary(hub: Hub, library: LibraryInfo, options: { d
     ? await removeSkills(hub, { skills: library.skills, profiles, dryRun: options.dryRun ?? false })
     : { links: [], removedSkills: [] };
   if (!options.dryRun) {
-    await withLock(hub.lockPath, async () => forget(hub, await readManifest(hub.manifestPath), library.path));
+    await withLock(hub.lockPath, async () => forgetLibraryLocked(hub, await readManifest(hub.manifestPath), library.path));
   }
   return result;
 }
