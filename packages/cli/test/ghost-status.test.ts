@@ -1,0 +1,242 @@
+import { spawnSync } from "node:child_process";
+import { existsSync, promises as fs } from "node:fs";
+import { fileURLToPath } from "node:url";
+import path from "node:path";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { makeSkill, makeTempDir, removeDir } from "../../core/test/helpers.js";
+
+const BIN = fileURLToPath(new URL("../dist/index.js", import.meta.url));
+
+let root: string;
+let home: string;
+let userHome: string;
+let lib: string;
+
+beforeEach(async () => {
+  root = await makeTempDir("skillsym-gs2-");
+  home = path.join(root, "hub");
+  userHome = path.join(root, "user");
+  lib = path.join(root, "my-lib");
+  await fs.mkdir(userHome, { recursive: true });
+});
+
+afterEach(async () => {
+  await removeDir(root);
+});
+
+function run(args: string[]) {
+  const env = { ...process.env, SKILLSYM_HOME: home, HOME: userHome, USERPROFILE: userHome };
+  const r = spawnSync(process.execPath, [BIN, ...args], { encoding: "utf8", env });
+  return { code: r.status, stdout: r.stdout.trim(), stderr: r.stderr.trim() };
+}
+
+const ok = (args: string[]) => {
+  const r = run(args);
+  expect(r.code, `${args.join(" ")}\n${r.stdout}\n${r.stderr}`).toBe(0);
+  return r;
+};
+const json = (args: string[]) => JSON.parse(run([...args, "--json"]).stdout);
+const hubSkill = (name: string) => path.join(home, "skills", name);
+const manifestPath = () => path.join(home, "manifest.json");
+const readManifest = async () => JSON.parse(await fs.readFile(manifestPath(), "utf8"));
+const rmHubSkill = (name: string) => fs.rm(hubSkill(name), { recursive: true, force: true });
+
+async function removeLink(p: string) {
+  try {
+    await fs.unlink(p);
+  } catch {
+    await fs.rmdir(p);
+  }
+}
+
+/** A folder on a drive that is not there: a free drive letter on Windows, a mount that does not exist elsewhere. */
+function absentDrive(): string {
+  if (process.platform !== "win32") return `${process.platform === "darwin" ? "/Volumes" : "/mnt"}/skillsym-absent-${process.pid}-${Date.now()}`;
+  const letter = [..."ZYXWVUTSRQPONMLKJIHGFE"].find((l) => !existsSync(`${l}:\\`));
+  if (!letter) throw new Error("no free drive letter");
+  return `${letter}:\\skillsym-absent`;
+}
+
+/** Link a library, then make it look like its drive was unplugged: the manifest and the hub link point there. */
+async function unplug(agents: string) {
+  await makeSkill(lib, "coding");
+  ok(["add", lib, "--link", "-a", agents]);
+  const away = path.join(absentDrive(), "my-lib");
+  const manifest = await readManifest();
+  manifest.libraries = [away];
+  manifest.skills.coding.source = path.join(away, "coding");
+  await fs.writeFile(manifestPath(), JSON.stringify(manifest));
+  await removeLink(hubSkill("coding"));
+  await fs.symlink(path.join(away, "coding"), hubSkill("coding"), process.platform === "win32" ? "junction" : "dir");
+  return away;
+}
+
+/** An empty library that was linked and then deleted, as `remove` of its last skill would not leave it. */
+async function ghostLibrary() {
+  await makeSkill(lib, "coding");
+  ok(["add", lib, "--link"]);
+  const manifest = await readManifest();
+  delete manifest.skills.coding;
+  await fs.writeFile(manifestPath(), JSON.stringify(manifest));
+  await removeLink(hubSkill("coding"));
+  await fs.rm(lib, { recursive: true, force: true });
+}
+
+const addSkill = async (name: string, agents?: string) =>
+  ok(["add", await makeSkill(path.join(root, "src"), name), ...(agents ? ["-a", agents] : [])]);
+
+describe("ghost library", () => {
+  it("fails check and recommends clean, not sync", async () => {
+    await ghostLibrary();
+    const r = run(["check"]);
+    expect(r.code).toBe(1);
+    expect(r.stdout).toContain(`library not found: ${lib}`);
+    expect(r.stdout).toContain("skillsym clean");
+    expect(r.stdout).not.toContain("skillsym sync");
+    expect(json(["check"]).clean).toBe(false);
+  });
+
+  it("counts only in an unfiltered check", async () => {
+    await ghostLibrary();
+    await addSkill("alive", "claude");
+    ok(["check", "alive"]);
+    ok(["check", "-a", "claude"]);
+  });
+
+  it("with skills still fails check", async () => {
+    await makeSkill(lib, "coding");
+    ok(["add", lib, "--link", "-a", "claude"]);
+    await fs.rm(lib, { recursive: true, force: true });
+    expect(run(["check"]).code).toBe(1);
+    expect(run(["check", "coding"]).code).toBe(1);
+    expect(json(["check"]).libraries.unreachableLibraries).toEqual([]);
+  });
+});
+
+describe("ghost skill", () => {
+  it("no agent uses fails check and is listed under GHOST", async () => {
+    await addSkill("lonely");
+    await rmHubSkill("lonely");
+    const r = run(["check"]);
+    expect(r.code).toBe(1);
+    expect(r.stdout).toContain("GHOST (1)");
+    expect(r.stdout).toContain("lonely");
+    expect(r.stdout).toContain("the skill's hub folder was deleted; restore it, or run `skillsym clean`");
+    expect(r.stdout).toContain("1 ghost. Drift found.");
+  });
+
+  it("is narrowed by the filters", async () => {
+    await addSkill("lonely");
+    await addSkill("used", "claude");
+    await addSkill("alive", "claude");
+    await rmHubSkill("lonely");
+    await rmHubSkill("used");
+
+    expect(json(["check"]).ghosts).toEqual([
+      { name: "lonely", agents: [] },
+      { name: "used", agents: ["claude"] },
+    ]);
+    expect(json(["check", "lonely"]).ghosts.map((g: { name: string }) => g.name)).toEqual(["lonely"]);
+    expect(run(["check", "lonely"]).code).toBe(1);
+    ok(["check", "alive"]);
+    expect(json(["check", "-a", "claude"]).ghosts.map((g: { name: string }) => g.name)).toEqual(["used"]);
+    ok(["check", "-a", "codex"]);
+    expect(json(["check", "--only", "dangling"]).ghosts).toHaveLength(2);
+    expect(run(["check", "--only", "dangling"]).stdout).toContain("GHOST (1)");
+    expect(json(["check", "--only", "replaced"])).toMatchObject({ ghosts: [], clean: true });
+    ok(["check", "--only", "replaced"]);
+  });
+
+  it("an assigned one is shown once, as DANGLING", async () => {
+    await addSkill("used", "claude");
+    await rmHubSkill("used");
+    const out = run(["status"]).stdout;
+    expect(out).toContain("DANGLING (1)");
+    expect(out).not.toContain("GHOST");
+  });
+
+  it("whose agent link is gone too is not told that sync will link it", async () => {
+    await addSkill("used", "claude");
+    await rmHubSkill("used");
+    await removeLink(path.join(userHome, ".claude", "skills", "used"));
+    const out = run(["status"]).stdout;
+    expect(out).toContain("GHOST (1)");
+    expect(out).not.toContain("will link it");
+  });
+
+  it("is never a skill stored in the hub whose source is gone", async () => {
+    await addSkill("copied", "claude");
+    await fs.rm(path.join(root, "src"), { recursive: true, force: true });
+    const manifest = await readManifest();
+    manifest.skills.copied.source = path.join(root, "src", "copied");
+    await fs.writeFile(manifestPath(), JSON.stringify(manifest));
+    expect(json(["check"])).toMatchObject({ ghosts: [], clean: true });
+    ok(["check"]);
+  });
+});
+
+describe("a library on a drive that is not there", () => {
+  for (const agent of ["claude", "antigravity"]) {
+    it(`is reported as not available and passes check (${agent})`, async () => {
+      const away = await unplug(agent);
+      for (const args of [["check"], ["check", "coding"], ["check", "-a", agent], ["status"], ["status", "--all"]]) {
+        const out = ok(args).stdout;
+        expect(out, args.join(" ")).toContain("NOT AVAILABLE (1)");
+        expect(out).toContain("reconnect");
+        expect(out).not.toContain("skillsym clean");
+        expect(out).not.toContain("skillsym remove");
+        expect(out).not.toContain("is gone");
+        expect(out).not.toContain("NOT FOUND");
+        expect(out).not.toContain("Drift found");
+      }
+      expect(ok(["check"]).stdout).toContain(`library not available: ${away}`);
+      const report = json(["check"]);
+      expect(report.clean).toBe(true);
+      expect(report.libraries.missingLibraries).toEqual([away]);
+      expect(report.libraries.unreachableLibraries).toEqual([away]);
+      expect(report.libraries.missing).toMatchObject([{ skill: "coding", unreachable: true }]);
+      expect(report.entries).toMatchObject([{ skill: "coding", status: "source-missing", unreachable: true }]);
+    });
+  }
+
+  it("with no agent using the skills is not a crash either", async () => {
+    await unplug("claude");
+    ok(["remove", "coding", "-a", "claude", "--yes"]);
+    const out = ok(["status"]).stdout;
+    expect(out).toContain("NOT AVAILABLE (1)");
+  });
+});
+
+describe("a library skill whose hub link is missing", () => {
+  it("is repaired by add --link, which check then confirms", async () => {
+    await makeSkill(lib, "coding");
+    ok(["add", lib, "--link", "-a", "claude"]);
+    await removeLink(hubSkill("coding"));
+    expect(run(["check"]).code).toBe(1);
+
+    const added = ok(["add", lib, "--link"]);
+    expect(added.stdout).toContain("Restored the hub link");
+    expect(await fs.readFile(path.join(userHome, ".claude", "skills", "coding", "SKILL.md"), "utf8")).toContain("coding");
+    ok(["check"]);
+  });
+
+  it("is told apart from a deleted hub folder", async () => {
+    await makeSkill(lib, "coding");
+    ok(["add", lib, "--link", "-a", "claude"]);
+    await removeLink(hubSkill("coding"));
+    const out = run(["status"]).stdout;
+    expect(out).toContain("the hub's link to the library is missing");
+    expect(out).toContain(`skillsym add "${lib}" --link`);
+    expect(out).not.toContain("folder was deleted");
+  });
+
+  it("leaves anything else at the hub path alone", async () => {
+    await makeSkill(lib, "coding");
+    ok(["add", lib, "--link"]);
+    await removeLink(hubSkill("coding"));
+    await fs.mkdir(hubSkill("coding"));
+    await fs.writeFile(path.join(hubSkill("coding"), "mine.txt"), "keep");
+    expect(ok(["add", lib, "--link"]).stdout).toContain("Already linked");
+    expect(await fs.readFile(path.join(hubSkill("coding"), "mine.txt"), "utf8")).toBe("keep");
+  });
+});

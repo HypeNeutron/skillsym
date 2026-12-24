@@ -3,12 +3,13 @@ import path from "node:path";
 import { agentDelivery, builtinAgents, groupBySkillsDir, planLinkGroups, resolveAgents, type AgentProfile, type DeliveryMode } from "./agents.js";
 import { readConfig } from "./config.js";
 import { SkillsymError } from "./errors.js";
-import { isDirectory, isFile, isMissing } from "./fsutil.js";
+import { isDirectory, isFile, isMissing, pathExists } from "./fsutil.js";
 import { hashSkillDir, hasUtf8Bom } from "./hash.js";
 import type { Hub } from "./hub.js";
 import { readLinkTarget } from "./links.js";
 import { findLibrarySkills, isInGit, isInside } from "./library.js";
 import { readManifest, type Manifest } from "./manifest.js";
+import { folderChecker, type ReachOptions } from "./reach.js";
 import {
   computeSkillsJsonEntries,
   findStateManifest,
@@ -61,6 +62,12 @@ export interface StatusEntry {
   delivery?: DeliveryMode;
   /** For "dangling": the skill's own hub folder is gone, so `sync` cannot re-link it (a "ghost"). */
   hubMissing?: boolean;
+  /** For "source-missing": the drive or share is not there, so nothing is known to be deleted. */
+  unreachable?: true;
+  /** For a skill linked from a library: the folder to give `add --link` again. */
+  library?: string;
+  /** For a library skill: the hub's own link to it is gone, though the library has the files. */
+  hubLinkMissing?: true;
 }
 
 /** A skill folder in an agent's skills folder that skillsym does not manage. */
@@ -82,13 +89,15 @@ export interface StatusWarning {
 /** What `add --link` libraries need attention. */
 export interface LibraryReport {
   /** Skills linked from a library folder that no longer exists. */
-  missing: { skill: string; source: string }[];
+  missing: { skill: string; source: string; unreachable?: true }[];
   /** Skills in a registered library that are not in the hub yet (not drift). */
   newSkills: { library: string; name: string; path: string }[];
-  /** Registered library folders that no longer exist. */
+  /** Registered library folders that are not there. */
   missingLibraries: string[];
+  /** Those of `missingLibraries` whose drive or share is not there: not known to be deleted. */
+  unreachableLibraries: string[];
   /** Every library skillsym remembers, whether it is there, and how many hub skills link into it. */
-  folders: { path: string; found: boolean; skills: number; git: boolean }[];
+  folders: { path: string; found: boolean; skills: number; git: boolean; unreachable?: true }[];
 }
 
 export interface StatusReport {
@@ -98,12 +107,26 @@ export interface StatusReport {
   unregistered: UnregisteredSkill[];
   libraries: LibraryReport;
   warnings: StatusWarning[];
-  /** True when every entry is synced or covered and no hub folder is unregistered (unmanaged skills do not count as drift). */
+  /** Skills stored in the hub whose hub folder is gone, and the agents that use them. */
+  ghosts: { name: string; agents: string[] }[];
+  /** See `isClean` (unmanaged skills do not count as drift). */
   clean: boolean;
+}
+
+/**
+ * The one rule for "clean": every entry is synced, covered or merely unreachable, and there is no ghost
+ * or unregistered hub folder. A report on everything also counts libraries that are gone.
+ */
+export function isClean(report: Pick<StatusReport, "entries" | "unregistered" | "ghosts">, libraries?: LibraryReport): boolean {
+  const fine = report.entries.every((e) => e.status === "synced" || e.status === "covered" || e.unreachable);
+  if (!fine || report.unregistered.length || report.ghosts.length) return false;
+  if (!libraries) return true;
+  return libraries.missing.every((m) => m.unreachable) && libraries.missingLibraries.every((l) => libraries.unreachableLibraries.includes(l));
 }
 
 export interface ScanOptions {
   profiles?: AgentProfile[];
+  reach?: ReachOptions;
 }
 
 /**
@@ -116,7 +139,9 @@ export async function scanStatus(hub: Hub, options: ScanOptions = {}): Promise<S
   const entries: StatusEntry[] = [];
   const warnings: StatusWarning[] = [];
   const expectedPaths: string[] = [];
-  const libraries: LibraryReport = { missing: [], newSkills: [], missingLibraries: [], folders: [] };
+  const libraries: LibraryReport = { missing: [], newSkills: [], missingLibraries: [], unreachableLibraries: [], folders: [] };
+  const ghosts: StatusReport["ghosts"] = [];
+  const check = folderChecker(options.reach);
 
   for (const name of Object.keys(manifest.skills).sort()) {
     const target = path.join(hub.skillsDir, name);
@@ -132,8 +157,17 @@ export async function scanStatus(hub: Hub, options: ScanOptions = {}): Promise<S
         });
     }
     const entry = manifest.skills[name]!;
-    const sourceMissing = entry.mode === "source-link" && !(entry.source && (await isDirectory(entry.source)));
-    if (sourceMissing) libraries.missing.push({ skill: name, source: entry.source ?? "" });
+    const fromLibrary = entry.mode === "source-link";
+    const source = fromLibrary && entry.source ? await check(entry.source) : "gone";
+    const sourceMissing = fromLibrary && source !== "present";
+    const unreachable = sourceMissing && source === "unreachable" ? ({ unreachable: true } as const) : {};
+    if (sourceMissing) libraries.missing.push({ skill: name, source: entry.source ?? "", ...unreachable });
+    if (!fromLibrary && !(await isDirectory(target))) ghosts.push({ name, agents: [...entry.agents] });
+    let library: Pick<StatusEntry, "library" | "hubLinkMissing"> = {};
+    if (fromLibrary && !sourceMissing) {
+      const folder = manifest.libraries?.find((l) => isInside(l, entry.source!)) ?? entry.source!;
+      library = { library: folder, ...((await pathExists(target)) ? {} : { hubLinkMissing: true }) };
+    }
     const synced: string[] = [];
     for (const group of planLinkGroups(assigned)) {
       const linkPath = path.join(group.dir, name);
@@ -141,7 +175,7 @@ export async function scanStatus(hub: Hub, options: ScanOptions = {}): Promise<S
       expectedPaths.push(linkPath);
       const owned = state.links.find((l) => samePath(l.path, linkPath));
       if (sourceMissing) {
-        entries.push({ skill: name, agents: ids, path: linkPath, status: "source-missing", owned: Boolean(owned) });
+        entries.push({ skill: name, agents: ids, path: linkPath, status: "source-missing", owned: Boolean(owned), ...unreachable });
         continue;
       }
       // Coverage only counts when the covering link is really there.
@@ -161,9 +195,10 @@ export async function scanStatus(hub: Hub, options: ScanOptions = {}): Promise<S
       }
       const entry = await classify(name, ids, linkPath, target, owned);
       if (entry.status === "synced") synced.push(group.dir);
-      entries.push(entry);
+      entries.push(entry.status === "dangling" || entry.status === "missing" ? { ...entry, ...library } : entry);
     }
-    if (await hasBom(path.join(target, "SKILL.md"))) {
+    // Reading through the hub link into a share that is offline would fail.
+    if (!sourceMissing && (await hasBom(path.join(target, "SKILL.md")))) {
       warnings.push({
         code: "SKILL_MD_BOM",
         message: `SKILL.md of "${name}" starts with a UTF-8 BOM; Codex will not load it. Re-save it as UTF-8 without BOM.`,
@@ -186,15 +221,18 @@ export async function scanStatus(hub: Hub, options: ScanOptions = {}): Promise<S
     });
   }
 
-  await scanSkillsJsonAgents(hub, profiles, manifest, state, entries, warnings);
+  await scanSkillsJsonAgents(hub, profiles, manifest, state, entries, warnings, check);
   await warnLegacyGeminiConfig(hub, profiles, warnings);
 
   for (const library of manifest.libraries ?? []) {
-    const found = await isDirectory(library);
+    const reach = await check(library);
+    const found = reach === "present";
+    const unreachable = reach === "unreachable" ? ({ unreachable: true } as const) : {};
     const skills = Object.values(manifest.skills).filter((e) => e.mode === "source-link" && e.source && isInside(library, e.source)).length;
-    libraries.folders.push({ path: library, found, skills, git: found && (await isInGit(library)) });
+    libraries.folders.push({ path: library, found, skills, git: found && (await isInGit(library)), ...unreachable });
     if (!found) {
       libraries.missingLibraries.push(library);
+      if (unreachable.unreachable) libraries.unreachableLibraries.push(library);
       continue;
     }
     for (const s of await findLibrarySkills(library)) {
@@ -205,8 +243,8 @@ export async function scanStatus(hub: Hub, options: ScanOptions = {}): Promise<S
 
   const unmanaged = await findUnmanaged(profiles, [...expectedPaths, ...state.links.map((l) => l.path)]);
   const unregistered = await listUnregisteredSkills(hub, manifest);
-  const clean = entries.every((e) => e.status === "synced" || e.status === "covered") && !libraries.missing.length && !unregistered.length;
-  return { entries, unmanaged, unregistered, libraries, warnings, clean };
+  const clean = isClean({ entries, unregistered, ghosts }, libraries);
+  return { entries, unmanaged, unregistered, libraries, warnings, ghosts, clean };
 }
 
 async function classify(
@@ -263,7 +301,11 @@ export interface StatusFilter {
  * The part of a report about these skills and agents. An entry with no agents (an orphaned link)
  * belongs to the agents whose folder it sits in. A name in neither the hub nor the report is an error.
  */
-export async function filterStatus(hub: Hub, report: StatusReport, filter: StatusFilter): Promise<Pick<StatusReport, "entries" | "unmanaged">> {
+export async function filterStatus(
+  hub: Hub,
+  report: StatusReport,
+  filter: StatusFilter,
+): Promise<Pick<StatusReport, "entries" | "unmanaged" | "ghosts">> {
   const profiles = filter.profiles ?? builtinAgents();
   const chosen = filter.agents?.length ? await resolveAgents(filter.agents, profiles) : undefined;
   let wanted: Set<string> | undefined;
@@ -286,6 +328,8 @@ export async function filterStatus(hub: Hub, report: StatusReport, filter: Statu
   return {
     entries: report.entries.filter((e) => (!wanted || wanted.has(e.skill)) && forAgent(e.agents, e.path)),
     unmanaged: report.unmanaged.filter((u) => (!wanted || wanted.has(u.name)) && forAgent(u.agents, u.path)),
+    // A ghost no agent uses has no folder to match, so an agent filter leaves it out.
+    ghosts: report.ghosts.filter((g) => (!wanted || wanted.has(g.name)) && (!chosen || chosen.some((a) => g.agents.includes(a.id)))),
   };
 }
 
@@ -304,7 +348,8 @@ async function findUnmanaged(profiles: AgentProfile[], known: string[]): Promise
       if (name.startsWith(".") || reserved.has(name)) continue;
       const p = path.join(group.dir, name);
       if (known.some((k) => samePath(k, p))) continue;
-      if (!(await isFile(path.join(p, "SKILL.md")))) continue;
+      // Someone else's link into a share that is offline must not stop the whole report.
+      if (!(await isFile(path.join(p, "SKILL.md")).catch(() => false))) continue;
       found.push({ name, path: p, agents: group.agents.map((a) => a.id), isLink: (await readLinkTarget(p)) !== null });
     }
   }
@@ -368,6 +413,7 @@ async function scanSkillsJsonAgents(
   state: State,
   entries: StatusEntry[],
   warnings: StatusWarning[],
+  check: ReturnType<typeof folderChecker>,
 ): Promise<void> {
   const jsonAgents = profiles.filter((p) => agentDelivery(p) === "skills-json");
   for (const agent of jsonAgents) {
@@ -417,7 +463,7 @@ async function scanSkillsJsonAgents(
 
     if (!assignedSkills.length && !owned && !gen.exists && !hasInherits) continue;
 
-    const desired = await computeSkillsJsonEntries(hub, manifest, agent.id);
+    const desired = await computeSkillsJsonEntries(hub, manifest, agent.id, check);
     const desiredHash = hashText(serializeSkillsJson(desired.entries));
     const genChangedExternally = gen.exists && (!owned || gen.hash !== owned.generatedHash);
 
@@ -430,6 +476,7 @@ async function scanSkillsJsonAgents(
           status: "source-missing",
           owned: Boolean(owned?.skills.includes(name)),
           delivery: "skills-json",
+          ...((await check(manifest.skills[name]!.source ?? "")) === "unreachable" ? { unreachable: true as const } : {}),
         });
         continue;
       }
