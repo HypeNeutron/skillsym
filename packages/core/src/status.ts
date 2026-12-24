@@ -109,6 +109,8 @@ export interface StatusReport {
   warnings: StatusWarning[];
   /** Skills stored in the hub whose hub folder is gone, and the agents that use them. */
   ghosts: { name: string; agents: string[] }[];
+  /** Skills stored in the hub whose hub folder is on a drive or share that is not there, and the agents that use them. */
+  unreachable: { name: string; agents: string[] }[];
   /** See `isClean` (unmanaged skills do not count as drift). */
   clean: boolean;
 }
@@ -141,6 +143,7 @@ export async function scanStatus(hub: Hub, options: ScanOptions = {}): Promise<S
   const expectedPaths: string[] = [];
   const libraries: LibraryReport = { missing: [], newSkills: [], missingLibraries: [], unreachableLibraries: [], folders: [] };
   const ghosts: StatusReport["ghosts"] = [];
+  const notThere: StatusReport["unreachable"] = [];
   const check = folderChecker(options.reach);
 
   for (const name of Object.keys(manifest.skills).sort()) {
@@ -165,6 +168,7 @@ export async function scanStatus(hub: Hub, options: ScanOptions = {}): Promise<S
     const stored = await storedState(hub, name, entry, check);
     if (stored === "gone") ghosts.push({ name, agents: [...entry.agents] });
     const away = stored === "unreachable";
+    if (away) notThere.push({ name, agents: [...entry.agents] });
     let library: Pick<StatusEntry, "library" | "hubLinkMissing"> = {};
     if (fromLibrary && !sourceMissing) {
       const folder = manifest.libraries?.find((l) => isInside(l, entry.source!)) ?? entry.source!;
@@ -247,7 +251,7 @@ export async function scanStatus(hub: Hub, options: ScanOptions = {}): Promise<S
   const unmanaged = await findUnmanaged(profiles, [...expectedPaths, ...state.links.map((l) => l.path)]);
   const unregistered = await listUnregisteredSkills(hub, manifest);
   const clean = isClean({ entries, unregistered, ghosts }, libraries);
-  return { entries, unmanaged, unregistered, libraries, warnings, ghosts, clean };
+  return { entries, unmanaged, unregistered, libraries, warnings, ghosts, unreachable: notThere, clean };
 }
 
 /**
@@ -286,7 +290,8 @@ async function classify(
 
   if (stat.isSymbolicLink()) {
     const linkTarget = (await readLinkTarget(linkPath))!;
-    const targetExists = !(away && samePath(linkTarget, target)) && (await isDirectory(linkTarget));
+    // A link into a share that is offline fails to read: whatever it is, it is not the hub's skill.
+    const targetExists = !(away && samePath(linkTarget, target)) && (await isDirectory(linkTarget).catch(() => false));
     if (samePath(linkTarget, target)) {
       return targetExists ? { ...base, status: "synced", linkTarget } : { ...base, status: "dangling", linkTarget, hubMissing: true };
     }
@@ -326,7 +331,7 @@ export async function filterStatus(
   hub: Hub,
   report: StatusReport,
   filter: StatusFilter,
-): Promise<Pick<StatusReport, "entries" | "unmanaged" | "ghosts">> {
+): Promise<Pick<StatusReport, "entries" | "unmanaged" | "ghosts" | "unreachable">> {
   const profiles = filter.profiles ?? builtinAgents();
   const chosen = filter.agents?.length ? await resolveAgents(filter.agents, profiles) : undefined;
   let wanted: Set<string> | undefined;
@@ -346,11 +351,13 @@ export async function filterStatus(
         samePath(a.skillsDir, path.dirname(p)) ||
         (a.skillsJsonPath !== undefined && (samePath(a.skillsJsonPath, p) || p.toLowerCase().startsWith(`${a.skillsJsonPath.toLowerCase()}#`))),
     );
+  // A skill no agent uses has no folder to match, so an agent filter leaves it out.
+  const chosenSkill = (s: { name: string; agents: string[] }) => (!wanted || wanted.has(s.name)) && (!chosen || chosen.some((a) => s.agents.includes(a.id)));
   return {
     entries: report.entries.filter((e) => (!wanted || wanted.has(e.skill)) && forAgent(e.agents, e.path)),
     unmanaged: report.unmanaged.filter((u) => (!wanted || wanted.has(u.name)) && forAgent(u.agents, u.path)),
-    // A ghost no agent uses has no folder to match, so an agent filter leaves it out.
-    ghosts: report.ghosts.filter((g) => (!wanted || wanted.has(g.name)) && (!chosen || chosen.some((a) => g.agents.includes(a.id)))),
+    ghosts: report.ghosts.filter(chosenSkill),
+    unreachable: report.unreachable.filter(chosenSkill),
   };
 }
 

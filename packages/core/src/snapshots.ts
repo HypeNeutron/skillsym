@@ -5,6 +5,7 @@ import { isDirectory, pathExists } from "./fsutil.js";
 import { hashSkillDir } from "./hash.js";
 import type { Hub } from "./hub.js";
 import { readManifest } from "./manifest.js";
+import { folderChecker } from "./reach.js";
 
 /**
  * A --link skill's only real copy is in the user's library. The hub keeps the latest snapshot of each,
@@ -23,8 +24,9 @@ export async function hasLibrarySnapshot(hub: Hub, skill: string): Promise<boole
 export async function refreshLibrarySnapshots(hub: Hub): Promise<string[]> {
   const manifest = await readManifest(hub.manifestPath);
   const failed: string[] = [];
+  const check = folderChecker();
   for (const [name, entry] of Object.entries(manifest.skills)) {
-    if (entry.mode !== "source-link" || !entry.source || !(await isDirectory(entry.source))) continue;
+    if (entry.mode !== "source-link" || !entry.source || (await check(entry.source)) !== "present") continue;
     const dest = librarySnapshotDir(hub, name);
     const staging = `${dest}.${randomBytes(6).toString("hex")}.tmp`;
     try {

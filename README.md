@@ -319,7 +319,7 @@ removed skill back, look up its agents and download address in the saved `manife
 | `duplicate` | Our link duplicates a skill the agent already sees elsewhere. | Removes the link. |
 | `source-missing` | A `--link` skill's library folder is gone. | Asks — drop, or skip and run `add <new path> --link`. |
 | `GHOST` | A skill stored in the hub whose hub folder is gone and that no `dangling` line shows, such as one no agent uses. Filter with `--only dangling`. | Reports it if an agent uses it; restore the folder, or follow the advice `status` prints. |
-| `NOT AVAILABLE` | A skill on a drive, share or mount that is not connected: a `--link` skill, or one whose hub folder is a link to there. Nothing is known to be deleted, so `check` does not fail. Filter with `--only source-missing` (`--link` skills) or `--only dangling` (hub folders). | Reconnect it; nothing to repair. |
+| `NOT AVAILABLE` | A skill on a drive, share or mount that is not connected: a `--link` skill, or one whose hub folder is a link to there. Nothing is known to be deleted, so `check` does not fail. Filter with `--only source-missing` (`--link` skills) or `--only dangling` (hub folders). | Says so, changes nothing and does not ask; reconnect it. |
 | `unmanaged` | A skill folder skillsym does not manage. | Leaves it; use `import`. |
 
 Look at one status, then act on just those skills:
@@ -380,7 +380,8 @@ lose it with this computer.
 **If the library moves or disappears,** agents cannot read its skills until you act, and `status` shows them as
 `source-missing`, or as not available while only the drive or share is away (reconnect it; nothing else to do):
 
-- Moved: run `skillsym add <new path> --link`. Every skill follows, and agents keep their assignments.
+- Moved: run `skillsym add <new path> --link`. Every skill follows, and agents keep their assignments. While the old
+  place is on a drive or share that is not connected, only skills with the same content as their snapshot follow.
 - Deleted: run `skillsym clean` to keep its skills as real copies in the hub and forget the library. To put the library
   itself back instead, run `skillsym sync` in a terminal and choose `restore` for each skill. Either way, edits made
   since the last `sync` are not in the snapshot.
@@ -430,7 +431,7 @@ It prints one line per event, each problem once for as long as it lasts:
 ```
 12:04:10  watching 5 folders (hub + claude, codex, cursor, antigravity) · full check every 10 min
 12:07:31  fixed      web-tools -> claude: link was deleted, re-linked (to stop using web-tools in claude: skillsym remove web-tools -a claude)
-12:15:02  needs you  hillclimb -> antigravity: hub folder deleted; restore it or run `skillsym remove hillclimb`
+12:15:02  needs you  hillclimb -> antigravity: hub folder deleted; restore it or run `skillsym clean`
 12:40:18  resolved   hillclimb -> antigravity
 ```
 

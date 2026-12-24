@@ -1,7 +1,8 @@
-import { promises as fs } from "node:fs";
+import { existsSync, promises as fs } from "node:fs";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { SkillsymError, addSkill, assignSkills, builtinAgents, openHub, readLinkTarget, removeDirLink, removeSkills, type Hub } from "@skillsym/core";
+import { createDirLink } from "../../core/src/links.js";
 import { makeSkill, makeTempDir, removeDir } from "../../core/test/helpers.js";
 import { main, makeWatchRun, type Io } from "../dist/main.js";
 import {
@@ -26,7 +27,7 @@ const ghost = (agent = "antigravity"): WatchProblem => ({
   skill: "hillclimb",
   agent,
   kind: "hub-skill-missing",
-  message: "hub folder deleted; restore it or run `skillsym remove hillclimb`",
+  message: "hub folder deleted; restore it or run `skillsym clean`",
 });
 
 /** Timers and watchers the test drives by hand: nothing here waits for real time. */
@@ -141,7 +142,7 @@ describe("watch output lines", () => {
       h.emit();
       await h.fire();
     }
-    expect(h.events.slice(1)).toEqual(["needs you: hillclimb -> antigravity: hub folder deleted; restore it or run `skillsym remove hillclimb`"]);
+    expect(h.events.slice(1)).toEqual(["needs you: hillclimb -> antigravity: hub folder deleted; restore it or run `skillsym clean`"]);
     problems = [];
     h.emit();
     await h.fire();
@@ -492,14 +493,32 @@ describe("watch with a real hub", () => {
     expect(await fs.readFile(hub.statePath, "utf8")).toBe(before);
   });
 
-  it("ghost: reported with the remove advice, run after run", async () => {
+  it("ghost: reported with the clean advice, run after run, and never removed", async () => {
     await fs.rm(path.join(hub.skillsDir, "foo"), { recursive: true, force: true });
+    const saved = () => Promise.all([hub.manifestPath, hub.statePath].map((f) => fs.readFile(f, "utf8")));
+    const before = await saved();
     const run = makeWatchRun(hub, { agents: [], reportOnly: false, homedir: userHome });
     const first = await run();
     expect(first.problems).toMatchObject([{ skill: "foo", agent: "claude", kind: "hub-skill-missing" }]);
-    expect(first.problems[0]!.message).toContain("skillsym remove foo");
+    expect(first.problems[0]!.message).toContain("skillsym clean");
+    expect(first.problems[0]!.message).not.toContain("skillsym remove");
     const second = await run();
     expect(second.problems).toHaveLength(1);
+    expect(await saved()).toEqual(before);
+    expect(await readLinkTarget(linkPath())).toBe(path.join(hub.skillsDir, "foo"));
+  });
+
+  it("a hub folder on a drive that is not there is no problem, and nothing changes", async () => {
+    const free = [..."ZYXWVUTSRQPONMLKJIHGFE"].find((l) => !existsSync(`${l}:\\`));
+    const drive = process.platform === "win32" ? `${free}:\\` : process.platform === "darwin" ? "/Volumes" : "/mnt";
+    await fs.rm(path.join(hub.skillsDir, "foo"), { recursive: true, force: true });
+    await createDirLink(path.join(drive, "skillsym-absent", "foo"), path.join(hub.skillsDir, "foo"));
+    const before = await fs.readFile(hub.statePath, "utf8");
+    for (const reportOnly of [false, true]) {
+      expect(await makeWatchRun(hub, { agents: [], reportOnly, homedir: userHome })()).toEqual({ fixed: [], problems: [] });
+    }
+    expect(await fs.readFile(hub.statePath, "utf8")).toBe(before);
+    expect(await readLinkTarget(linkPath())).toBe(path.join(hub.skillsDir, "foo"));
   });
 
   it("ghost with deleted owned link reports hub-skill-missing and does not create a dangling link", async () => {

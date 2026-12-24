@@ -13,6 +13,7 @@ import { filterLibrarySkills, findLibrarySkills, isInGit } from "./library.js";
 import { createDirLink } from "./links.js";
 import { withLock, type LockOptions } from "./lock.js";
 import { readManifest, writeManifest, type RemoteSkillInfo } from "./manifest.js";
+import { folderChecker } from "./reach.js";
 import { copyIntoHub, isValidSkillName, replaceHubSkillFromSource, type SkillInfo } from "./skills.js";
 import { refreshSkillsJsonManifests } from "./skills-json.js";
 import { refreshLibrarySnapshots } from "./snapshots.js";
@@ -412,6 +413,7 @@ export async function planRemoteAdd(hub: Hub, target: ParsedRemoteTarget, option
   const skills = filterLibrarySkills(discovered, options.skills, target.label);
   const manifest = await readManifest(hub.manifestPath);
   const items: RemoteAddItem[] = [];
+  const check = folderChecker();
 
   for (const s of skills) {
     const subpath = toPosixPath(path.relative(repoDir, s.path));
@@ -500,8 +502,14 @@ export async function planRemoteAdd(hub: Hub, target: ParsedRemoteTarget, option
       continue;
     }
 
+    const stored = await check(hubSkillDir);
+    if (stored === "unreachable") {
+      const reason = `the hub's folder of "${s.name}" is on a drive or share that is not connected; reconnect it`;
+      items.push({ name: s.name, path: s.path, subpath, type: "skip", reason });
+      continue;
+    }
     const upstreamHash = await hashSkillDir(s.path);
-    const hubExists = await isDirectory(hubSkillDir);
+    const hubExists = stored === "present";
     const hubHash = hubExists ? await hashSkillDir(hubSkillDir) : undefined;
     if (hubHash === upstreamHash) {
       const alreadySame =

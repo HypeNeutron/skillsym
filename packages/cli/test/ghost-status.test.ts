@@ -210,6 +210,36 @@ describe("a library on a drive that is not there", () => {
   });
 });
 
+describe("the other commands, with a library on a drive that is not there", () => {
+  it("sync has nothing to ask, says so, and exits 0", async () => {
+    await unplug("claude,antigravity");
+    for (const args of [["sync"], ["sync", "-y"], ["sync", "--dry-run"]]) {
+      const out = ok(args).stdout;
+      expect(out, args.join(" ")).toContain("NOT AVAILABLE  coding -> claude");
+      expect(out).toContain("NOT AVAILABLE  coding -> antigravity");
+      expect(out).toContain("reconnect");
+      expect(out).not.toMatch(/CONFLICT|gone|deleted|Already in sync/);
+    }
+    expect(json(["sync"])).toMatchObject({ conflicts: [], unreachable: [{ skill: "coding" }, { skill: "coding" }] });
+  });
+
+  it("list, lib, open and add say not available", async () => {
+    const away = await unplug("claude");
+    const listed = ok(["list"]).stdout;
+    expect(listed).toContain("(not available)");
+    expect(listed).not.toContain("(missing)");
+    expect(json(["list"]).skills[0]).toMatchObject({ name: "coding", unreachable: true });
+    expect(ok(["lib"]).stdout).toContain("not available");
+    expect(ok(["lib"]).stdout).not.toContain("NOT FOUND");
+    for (const args of [["open", "coding"], ["lib", "open", "my-lib"], ["add", away, "--link"], ["add", away, "--link", "--dry-run"], ["add", path.join(away, "coding")]]) {
+      const r = run(args);
+      expect(r.code, args.join(" ")).toBe(2);
+      expect(r.stderr, args.join(" ")).toContain("not connected");
+      expect(r.stderr).not.toContain("skillsym remove");
+    }
+  });
+});
+
 describe("a library skill whose hub link is missing", () => {
   it("is repaired by add --link, which check then confirms", async () => {
     await makeSkill(lib, "coding");
@@ -263,6 +293,33 @@ describe("a hub skill whose folder is a link to a drive that is away", () => {
       expect(report.entries).toMatchObject([{ skill: "moved", unreachable: true }]);
     });
   }
+});
+
+describe("a hub skill no agent uses, whose folder is a link to a drive that is away", () => {
+  beforeEach(async () => {
+    await addSkill("moved");
+    await addSkill("alive", "claude");
+    await rmHubSkill("moved");
+    await fs.symlink(path.join(absentDrive(), "moved"), hubSkill("moved"), process.platform === "win32" ? "junction" : "dir");
+  });
+
+  it("is listed as not available, and check passes", async () => {
+    for (const args of [["status"], ["check"], ["check", "moved"], ["check", "--only", "dangling"]]) {
+      const out = ok(args).stdout;
+      expect(out, args.join(" ")).toContain("NOT AVAILABLE (1)");
+      expect(out).toContain(`moved -> (unassigned)  (${hubSkill("moved")})`);
+      expect(out).toContain("1 not available");
+      expect(out).not.toMatch(/GHOST|skillsym clean|Nothing matches|Drift/);
+    }
+    expect(json(["check"])).toMatchObject({ clean: true, ghosts: [], unreachable: [{ name: "moved", agents: [] }] });
+  });
+
+  it("is narrowed by the filters", async () => {
+    expect(json(["check", "alive"]).unreachable).toEqual([]);
+    expect(json(["check", "-a", "claude"]).unreachable).toEqual([]);
+    expect(json(["check", "--only", "replaced"]).unreachable).toEqual([]);
+    expect(ok(["check", "alive"]).stdout).not.toContain("NOT AVAILABLE");
+  });
 });
 
 it("status does not crash on an unassigned hub skill that cannot be read", async () => {

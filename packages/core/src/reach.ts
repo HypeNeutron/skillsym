@@ -1,5 +1,6 @@
 import { promises as fs } from "node:fs";
 import path from "node:path";
+import { SkillsymError } from "./errors.js";
 import { isMissing } from "./fsutil.js";
 import { readLinkTarget } from "./links.js";
 
@@ -13,6 +14,15 @@ export interface ReachOptions {
   stat?: (p: string) => Promise<{ isDirectory(): boolean; dev: number }>;
   /** The target of the link at `p`, or null if it is not one; replaced by tests like `stat`. */
   readLink?: (p: string) => Promise<string | null>;
+}
+
+/** Whether `folder` is there, for a command that needs it; throws when its drive or share is away. */
+export async function folderIsThere(folder: string): Promise<boolean> {
+  const state = await folderChecker()(folder);
+  if (state === "unreachable") {
+    throw new SkillsymError("FOLDER_NOT_AVAILABLE", `Not available: ${folder} (its drive or share is not connected; reconnect it)`, { path: folder });
+  }
+  return state === "present";
 }
 
 /** Where macOS and Linux mount other disks. An unplugged one can leave its folder behind. */
