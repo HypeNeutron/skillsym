@@ -348,8 +348,7 @@ async function findUnmanaged(profiles: AgentProfile[], known: string[]): Promise
       if (name.startsWith(".") || reserved.has(name)) continue;
       const p = path.join(group.dir, name);
       if (known.some((k) => samePath(k, p))) continue;
-      // Someone else's link into a share that is offline must not stop the whole report.
-      if (!(await isFile(path.join(p, "SKILL.md")).catch(() => false))) continue;
+      if (!(await isFile(path.join(p, "SKILL.md")))) continue;
       found.push({ name, path: p, agents: group.agents.map((a) => a.id), isLink: (await readLinkTarget(p)) !== null });
     }
   }

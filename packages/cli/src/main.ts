@@ -539,7 +539,7 @@ ${OPEN_HINT}`);
       if (json) io.stdout(JSON.stringify(watchStatus ? { ...view, watch: watchStatus } : view));
       else {
         if (watchStatus) io.stdout(formatWatchLine(watchStatus));
-        io.stdout(formatStatus(view, Boolean(values.all) || only.length > 0, filtered || only.length > 0, hub.skillsDir));
+        io.stdout(formatStatus(view, Boolean(values.all) || only.length > 0, filtered || only.length > 0, hub.skillsDir, report.ghosts));
         // It just said "assign <skill>": show which.
         // Listing looks through the hub's links, which fails for a share that is offline.
         if (!report.entries.length && !filtered && !only.length && !report.libraries.missing.some((m) => m.unreachable)) {
@@ -1816,12 +1816,13 @@ function skillMatches(requested: string[], name: string): boolean {
   });
 }
 
-function formatStatus(report: StatusReport, showAll: boolean, filtered: boolean, hubSkills: string): string {
+function formatStatus(report: StatusReport, showAll: boolean, filtered: boolean, hubSkills: string, allGhosts: StatusReport["ghosts"]): string {
   const lines: string[] = [];
   if (!report.entries.length && !filtered) lines.push("No skills assigned yet. Assign one with: skillsym assign <skill> -a <agents>");
   if (!report.entries.length && !report.unmanaged.length && !report.unregistered.length && !report.ghosts.length && filtered) lines.push("Nothing matches.");
   const healthy = (s: string) => s === "synced" || s === "covered";
-  const ghostNames = new Set(report.ghosts.map((g) => g.name));
+  // Every ghost, not only those listed: `--only` hides the list but not a ghost's other lines.
+  const ghostNames = new Set(allGhosts.map((g) => g.name));
   const indent = (hint: string, by: string) => by + hint.replace(/\n/g, `\n${by}`);
   const libraries = filtered ? { missing: [], newSkills: [], missingLibraries: [], unreachableLibraries: [], folders: [] } : report.libraries;
   // A library skill no agent uses has no entry of its own.

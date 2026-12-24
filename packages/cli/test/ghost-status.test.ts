@@ -162,6 +162,9 @@ describe("ghost skill", () => {
     const out = run(["status"]).stdout;
     expect(out).toContain("GHOST (1)");
     expect(out).not.toContain("will link it");
+    const only = run(["status", "--only", "missing"]).stdout;
+    expect(only).toContain("skillsym clean");
+    expect(only).not.toContain("skillsym sync");
   });
 
   it("is never a skill stored in the hub whose source is gone", async () => {
