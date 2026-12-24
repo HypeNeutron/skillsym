@@ -112,11 +112,15 @@ export function folderChecker(options: ReachOptions = {}): (folder: string) => P
   /** "present" or "unreachable" as `stat` sees it; undefined when there is no folder at `p`. */
   async function look(p: string): Promise<FolderState | undefined> {
     if (isDead(p)) return "unreachable";
+    // Links of its own can lead into what is already known to be dead: hub skills all do, on a share.
+    const link = await readLink(p).catch(() => null);
+    const target = link === null ? p : paths.resolve(paths.dirname(p), link);
+    if (isDead(target)) return "unreachable";
     try {
       if ((await stat(p)).isDirectory()) return "present";
     } catch (err) {
       if (!isMissing(err)) {
-        await remember(p);
+        await remember(target);
         return "unreachable";
       }
     }

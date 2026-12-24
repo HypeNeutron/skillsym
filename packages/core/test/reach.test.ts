@@ -38,6 +38,17 @@ describe("folderChecker on Windows", () => {
     expect(fake.calls.length).toBe(before);
   });
 
+  it("links into one offline share are waited for once", async () => {
+    const links = { "C:\\hub\\a": "\\\\nas\\skills\\a", "C:\\hub\\b": "\\\\nas\\skills\\b" };
+    const errors = { "C:\\hub\\a": "UNKNOWN", "C:\\hub\\b": "UNKNOWN", "\\\\nas\\skills\\": "UNKNOWN" };
+    const fake = disk({ "C:\\": 1, "C:\\hub": 1 }, errors, links);
+    const check = folderChecker({ platform: "win32", ...fake });
+    expect(await check("C:\\hub\\a")).toBe("unreachable");
+    const before = fake.calls.length;
+    expect(await check("C:\\hub\\b")).toBe("unreachable");
+    expect(fake.calls.length).toBe(before);
+  });
+
   it("one folder that cannot be read does not hide its drive", async () => {
     const check = folderChecker({ platform: "win32", ...disk({ "C:\\": 1, "C:\\ok": 1 }, { "C:\\locked": "EACCES" }) });
     expect(await check("C:\\locked")).toBe("unreachable");

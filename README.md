@@ -294,7 +294,7 @@ skipped skill) · `2` an error. With `--json`, errors are printed as `{"error": 
 | `duplicate` | Our link duplicates a skill the agent already sees elsewhere. | Removes the link. |
 | `source-missing` | A `--link` skill's library folder is gone. | Asks — drop, or skip and run `add <new path> --link`. |
 | `GHOST` | A skill stored in the hub whose hub folder is gone and that no `dangling` line shows, such as one no agent uses. Filter with `--only dangling`. | Reports it if an agent uses it; restore the folder, or follow the advice `status` prints. |
-| `NOT AVAILABLE` | A `--link` skill on a drive, share or mount that is not connected. Nothing is known to be deleted, so `check` does not fail. Filter with `--only source-missing`. | Reconnect it; nothing to repair. |
+| `NOT AVAILABLE` | A skill on a drive, share or mount that is not connected: a `--link` skill, or one whose hub folder is a link to there. Nothing is known to be deleted, so `check` does not fail. Filter with `--only source-missing` (`--link` skills) or `--only dangling` (hub folders). | Reconnect it; nothing to repair. |
 | `unmanaged` | A skill folder skillsym does not manage. | Leaves it; use `import`. |
 
 Look at one status, then act on just those skills:
