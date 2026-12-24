@@ -41,10 +41,10 @@ describe("ghost skills in the CLI", () => {
     expect(entry.status).toBe("dangling");
   });
 
-  it("status tells to restore or remove a ghost, not that sync will re-link it", () => {
+  it("status tells to restore or clean a ghost, not that sync will re-link it", () => {
     const out = run(["status"]).stdout;
     expect(out).toContain("hub folder was deleted");
-    expect(out).toContain("skillsym remove <skill>");
+    expect(out).toContain("skillsym clean");
     expect(out).not.toContain("will re-link it");
   });
 

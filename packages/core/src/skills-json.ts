@@ -3,7 +3,8 @@ import { promises as fs } from "node:fs";
 import path from "node:path";
 import { agentDelivery, type AgentProfile } from "./agents.js";
 import { SkillsymError } from "./errors.js";
-import { isDirectory, isMissing, writeFileAtomic } from "./fsutil.js";
+import { isMissing, writeFileAtomic } from "./fsutil.js";
+import { folderChecker } from "./reach.js";
 import type { Hub } from "./hub.js";
 import type { Manifest } from "./manifest.js";
 import { readState, samePath, writeState, type State, type StateManifest } from "./state.js";
@@ -56,7 +57,12 @@ export function hashText(text: string): string {
  * - Standard hub skills share one entry pointing to `<hub>/skills`.
  * - `--link` skills group by their real library parent folder so Antigravity never walks a hub junction.
  */
-export async function computeSkillsJsonEntries(hub: Hub, manifest: Manifest, agentId: string): Promise<DesiredSkillsJson> {
+export async function computeSkillsJsonEntries(
+  hub: Hub,
+  manifest: Manifest,
+  agentId: string,
+  check = folderChecker(),
+): Promise<DesiredSkillsJson> {
   const byDir = new Map<string, { path: string; include: Set<string> }>();
   const includedSkills: string[] = [];
   const missingSourceSkills: string[] = [];
@@ -76,7 +82,7 @@ export async function computeSkillsJsonEntries(hub: Hub, manifest: Manifest, age
     const entry = manifest.skills[name]!;
     if (!entry.agents.includes(agentId)) continue;
     if (entry.mode === "source-link") {
-      if (!entry.source || !(await isDirectory(entry.source))) {
+      if (!entry.source || (await check(entry.source)) !== "present") {
         missingSourceSkills.push(name);
         continue;
       }

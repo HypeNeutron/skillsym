@@ -1,5 +1,6 @@
 export { SkillsymError, type ErrorCode } from "./errors.js";
 export { isDirectory, isFile } from "./fsutil.js";
+export { folderChecker, type FolderState, type ReachOptions } from "./reach.js";
 export { openHub, resolveHubHome, hubPaths, type Hub, type ResolveHomeOptions } from "./hub.js";
 export {
   MANIFEST_VERSION,
@@ -47,6 +48,7 @@ export { hashSkillDir, hasUtf8Bom } from "./hash.js";
 export {
   scanStatus,
   filterStatus,
+  isClean,
   type StatusFilter,
   type StatusReport,
   type StatusEntry,
