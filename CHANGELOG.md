@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.5.0 — unreleased
+## 0.5.0 — 2026-12-24
 
 ### Added
 - **`skillsym clean [--dry-run] [-y]`** removes what skills and libraries deleted outside skillsym left behind: ghost skills, ghost libraries (skills with a snapshot stay as real copies) and, after a separate question, broken links other tools made. It saves the skill list under `backups/<time>/clean/` first, changes nothing on a drive or share that is not connected, and refuses when every skill stored in the hub is gone.
